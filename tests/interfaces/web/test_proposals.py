@@ -6,9 +6,10 @@ import unittest
 
 from robert_agent.interfaces.web.server import ControlContext, build_http_response, handle_dashboard_post
 from robert_agent.persistence import database
-from robert_agent.persistence.stores import proposals as store
-from robert_agent.work.application.web_setup import prepare_repositories
 from robert_agent.persistence.schema.database import init_database
+from robert_agent.persistence.stores import proposals as store
+from robert_agent.persistence.stores import repos
+from robert_agent.work.application.web_setup import prepare_repositories
 
 
 class ProposalWebTests(unittest.TestCase):
@@ -29,6 +30,98 @@ class ProposalWebTests(unittest.TestCase):
     def test_unsupported_filter_is_rejected(self):
         status, _, _ = build_http_response("/api/proposals?status=unknown", self.database)
         self.assertEqual(status, 400)
+
+    def test_overview_shows_pending_clarification_when_todays_recommendations_are_empty(self):
+        with closing(database.connect(self.database)) as conn, conn:
+            self._proposal(conn, 1, feasibility="needs_clarification")
+        status, _, body = build_http_response("/api/proposals/overview", self.database)
+        self.assertEqual(status, 200)
+        categories = {section["status"]: section for section in json.loads(body)["categories"]}
+        self.assertEqual(categories["today"], {"status": "today", "count": 0, "proposals": []})
+        self.assertEqual(categories["pending"]["count"], 1)
+        self.assertEqual(categories["pending"]["proposals"][0]["proposal_id"], "p-1")
+        self.assertEqual(categories["pending"]["proposals"][0]["report"]["feasibility"], "needs_clarification")
+        self.assertEqual(
+            set(categories),
+            {"today", "pending", "blocked", "investigating", "held", "approved", "admitted", "discarded"},
+        )
+
+    def test_overview_counts_all_visible_rows_and_pages_past_the_previews(self):
+        with closing(database.connect(self.database)) as conn, conn:
+            for name in ("a/b", "c/d"):
+                repos.insert_for_upsert_control_repo(conn, f"repo:{name}", name, "worker", "main", ".", ".")
+            for index in range(1, 107):
+                self._proposal(conn, index, repository_candidates=["a/b"])
+            self._proposal(conn, 107, repository_candidates=["a/b", "c/d"])
+            self._proposal(conn, 108, repository_candidates=["a/b"], status="held")
+            self._proposal(conn, 109, recommendation="high", repository_candidates=["a/b"])
+            self._proposal(conn, 110, repository_candidates=["a/b"], feasibility="unassessed")
+        context = ControlContext(
+            str(self.database), "web-operator", frozenset({"repo:a/b"}), frozenset(), frozenset(), "csrf", True, None
+        )
+        status, _, body = build_http_response("/api/proposals/overview", self.database, context)
+        self.assertEqual(status, 200)
+        categories = {section["status"]: section for section in json.loads(body)["categories"]}
+        self.assertEqual(categories["today"]["count"], 107)
+        self.assertEqual(categories["pending"]["count"], 108)
+        self.assertEqual(categories["held"]["count"], 1)
+        self.assertEqual(
+            [proposal["proposal_id"] for proposal in categories["today"]["proposals"]],
+            ["p-109", "p-106", "p-105", "p-104", "p-103"],
+        )
+        self.assertEqual(
+            [proposal["proposal_id"] for proposal in categories["pending"]["proposals"]],
+            ["p-110", "p-109", "p-106", "p-105", "p-104"],
+        )
+        url = "/api/proposals?status=pending&offset="
+        status, _, body = build_http_response(url + "5", self.database, context)
+        self.assertEqual(status, 200)
+        page = json.loads(body)
+        self.assertTrue(page["has_more"])
+        self.assertEqual([p["proposal_id"] for p in page["proposals"]], [f"p-{i}" for i in range(103, 3, -1)])
+        status, _, body = build_http_response(url + "105", self.database, context)
+        self.assertEqual(status, 200)
+        page = json.loads(body)
+        self.assertFalse(page["has_more"])
+        self.assertEqual([p["proposal_id"] for p in page["proposals"]], ["p-3", "p-2", "p-1"])
+        for invalid in ("", "-1", "invalid", "99999999999999999999", "1&offset=2"):
+            self.assertEqual(build_http_response(url + invalid, self.database, context)[0], 400)
+
+    @staticmethod
+    def _proposal(
+        conn, index, *, status="pending", repository_candidates=(), feasibility="ready", recommendation="low"
+    ):
+        now = f"2026-11-22T01:{index // 60:02d}:{index % 60:02d}+00:00"
+        proposal_id = f"p-{index}"
+        store.create(
+            conn,
+            {
+                "proposal_id": proposal_id,
+                "source_identity": f"source-{index}",
+                "source_key": f"source-{index}",
+                "status": status,
+                "version": 1,
+                "revision": 1,
+                "fingerprint": "abc",
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+        store.record_revision(
+            conn,
+            {
+                "proposal_id": proposal_id,
+                "revision": 1,
+                "source_json": json.dumps(
+                    {
+                        "title": proposal_id,
+                        "repository_candidates": [{"repository": name} for name in repository_candidates],
+                    }
+                ),
+                "report_json": json.dumps({"feasibility": feasibility, "recommendation": recommendation}),
+                "created_at": now,
+            },
+        )
 
     def test_web_approval_requires_csrf_and_returns_one_durable_decision(self):
         config = {

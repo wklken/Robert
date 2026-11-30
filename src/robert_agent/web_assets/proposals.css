@@ -1,5 +1,19 @@
+.proposal-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; align-items: start; }
+.proposal-category {
+  min-width: 0;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: var(--radius-medium);
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.proposal-category h2 { margin: 0; font-size: 1rem; }
 .proposal-list { margin: 0; padding: 0; list-style: none; }
-.proposal-list li, .proposal-detail {
+.proposal-list li { border-top: 1px solid var(--borderColor-muted); padding-top: .65rem; margin-top: .65rem; }
+.proposal-list a { font-weight: 600; }
+.proposal-list .proposal-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.proposal-category button { margin-top: .65rem; }
+.proposal-category > [role="status"]:empty, .proposal-meta:empty, #proposal-message:empty { display: none; }
+.proposal-detail {
   border: 1px solid var(--borderColor-muted);
   border-radius: var(--radius-medium);
   padding: 1rem;
