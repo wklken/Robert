@@ -169,14 +169,23 @@ def build_http_response(path, db_path, control_context=None):
             payload = html.encode("utf-8")
         return 200, {"content-type": content_type}, payload
     if route == "/api/proposals" or route.startswith("/api/proposals/"):
-        query = parse_qs(parsed.query)
-        status = (query.get("status") or ["pending"])[0]
+        repo_ids = control_context.allowed_repo_ids if control_context and control_context.writes_enabled else None
+        if route == "/api/proposals/overview":
+            return _json_response({"categories": proposals.overview(db_path, repo_ids=repo_ids)})
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        status = next((value for value in query.get("status", ()) if value), "pending")
         if status != "all" and status not in proposals.VISIBLE_STATES:
             return _json_response({"status": "failed_validation", "safe_error": "invalid proposal status"}, 400)
-        repo_ids = control_context.allowed_repo_ids if control_context and control_context.writes_enabled else None
         if route == "/api/proposals":
-            rows = proposals.read(db_path, status=None if status == "all" else status, repo_ids=repo_ids)
-            return _json_response({"proposals": rows})
+            status = None if status == "all" else status
+            if "offset" not in query:
+                return _json_response({"proposals": proposals.read(db_path, status=status, repo_ids=repo_ids)})
+            offsets = query["offset"]
+            if len(offsets) != 1 or not re.fullmatch(r"[0-9]{1,18}", offsets[0]):
+                return _json_response({"status": "failed_validation", "safe_error": "invalid proposal offset"}, 400)
+            limit = proposals.LIST_LIMIT
+            rows = proposals.read(db_path, status=status, repo_ids=repo_ids, offset=int(offsets[0]), limit=limit + 1)
+            return _json_response({"proposals": rows[:limit], "has_more": len(rows) > limit})
         rows = proposals.read(db_path, proposal_id=unquote(route.removeprefix("/api/proposals/")), repo_ids=repo_ids)
         return _json_response(rows[0]) if rows else _json_response({"status": "not_found"}, 404)
     if route == "/api/session":

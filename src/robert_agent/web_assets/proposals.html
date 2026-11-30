@@ -22,22 +22,9 @@
   <main class="workbench-page">
     <header class="workbench-page-heading">
       <h1 data-i18n="navProposals">Proposals</h1>
-      <label class="shell-select"><span data-i18n="status">Status</span>
-        <select id="proposal-filter">
-          <option value="today" data-i18n="today">Today’s recommendations</option>
-          <option value="pending" data-i18n="pending">Needs decision</option>
-          <option value="held" data-i18n="held">On hold</option>
-          <option value="investigating" data-i18n="investigating">Investigating</option>
-          <option value="approved" data-i18n="approved">Approved, awaiting admission</option>
-          <option value="admitted" data-i18n="admitted">Admitted</option>
-          <option value="blocked" data-i18n="blocked">Needs review</option>
-          <option value="discarded" data-i18n="discarded">Discarded</option>
-          <option value="all" data-i18n="all">All</option>
-        </select>
-      </label>
     </header>
     <p id="proposal-message" role="status" data-i18n="loading">Loading proposals…</p>
-    <ul id="proposal-list" class="proposal-list"></ul>
+    <div id="proposal-overview" class="proposal-overview"></div>
     <article id="proposal-detail" class="proposal-detail" hidden></article>
   </main>
 </body>

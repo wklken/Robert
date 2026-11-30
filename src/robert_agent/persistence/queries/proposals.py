@@ -12,16 +12,16 @@ def observation(conn, identity):
     return dict(rows[0]) if rows else None
 
 
-def current(conn, *, proposal_id=None, status=None, repo_ids=None, limit=100, ranked=False):
+def _current_query(repo_ids):
     proposal, revision = tables["proposals"], tables["proposal_revisions"]
-    query = select(proposal, revision.c.source_json, revision.c.report_json).join(
-        revision,
-        (revision.c.proposal_id == proposal.c.proposal_id) & (revision.c.revision == proposal.c.revision),
+    query = (
+        select(proposal, revision.c.source_json, revision.c.report_json)
+        .select_from(proposal)
+        .join(
+            revision,
+            (revision.c.proposal_id == proposal.c.proposal_id) & (revision.c.revision == proposal.c.revision),
+        )
     )
-    if proposal_id is not None:
-        query = query.where(proposal.c.proposal_id == proposal_id)
-    if status is not None:
-        query = query.where(proposal.c.status == status)
     if repo_ids is not None:
         roles = func.json_each(revision.c.source_json, "$.repository_candidates").table_valued("value")
         repo = tables["repos"]
@@ -37,12 +37,40 @@ def current(conn, *, proposal_id=None, status=None, repo_ids=None, limit=100, ra
                 ),
             )
         )
+    return query
+
+
+def _recommendable():
+    feasibility = func.json_extract(tables["proposal_revisions"].c.report_json, "$.feasibility")
+    return or_(feasibility.is_(None), feasibility.in_(("ready", "investigate")))
+
+
+def current(conn, *, proposal_id=None, status=None, repo_ids=None, limit=100, offset=0, ranked=False):
+    proposal, revision = tables["proposals"], tables["proposal_revisions"]
+    query = _current_query(repo_ids)
+    if proposal_id is not None:
+        query = query.where(proposal.c.proposal_id == proposal_id)
+    if status is not None:
+        query = query.where(proposal.c.status == status)
     if ranked:
         recommendation = func.json_extract(revision.c.report_json, "$.recommendation")
-        feasibility = func.json_extract(revision.c.report_json, "$.feasibility")
-        query = query.where(or_(feasibility.is_(None), feasibility.in_(("ready", "investigate"))))
+        query = query.where(_recommendable())
         query = query.order_by(case((recommendation == "high", 0), (recommendation == "medium", 1), else_=2))
-    query = query.order_by(proposal.c.updated_at.desc(), proposal.c.proposal_id).limit(limit)
+    query = query.order_by(proposal.c.updated_at.desc(), proposal.c.proposal_id).limit(limit).offset(offset)
+    return [dict(row) for row in statements.read(conn, query)]
+
+
+def current_counts(conn, *, repo_ids=None):
+    status = tables["proposals"].c.status
+    query = (
+        _current_query(repo_ids)
+        .with_only_columns(
+            status,
+            func.count().label("count"),
+            func.count(case((and_(status == "pending", _recommendable()), 1))).label("recommended_count"),
+        )
+        .group_by(status)
+    )
     return [dict(row) for row in statements.read(conn, query)]
 
 

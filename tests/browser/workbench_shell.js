@@ -11,10 +11,21 @@ async page => {
     decisions: [{ actor: "operator", action: "hold", created_at: "2026-11-22T01:00:00Z" }],
     feedback: [{ event: "created", status: "sent" }],
   };
+  const pending = {
+    ...proposal, proposal_id: "p-clarify", title: "完善命令行工具的接入说明",
+    report: { feasibility: "needs_clarification", summary: "需要确认支持范围。" },
+  };
 
   await page.route("**/api/proposals**", route => {
     const url = new URL(route.request().url());
-    return route.fulfill({ json: url.pathname.endsWith("/p-test") ? proposal : { proposals: [] } });
+    if (url.pathname.endsWith("/overview")) return route.fulfill({ json: { categories: [
+      { status: "today", count: 0, proposals: [] },
+      { status: "pending", count: 2, proposals: [pending] },
+    ] } });
+    if (url.searchParams.get("status") === "pending" && url.searchParams.get("offset") === "1") {
+      return route.fulfill({ json: { proposals: [proposal], has_more: false } });
+    }
+    return route.fulfill({ json: proposal });
   });
   await page.route("**/api/session", route => route.fulfill({
     json: { writes_enabled: true, proposal_enabled: true, allowed_repo_ids: ["repo:test"], allowed_workers: [] },
@@ -31,6 +42,7 @@ async page => {
         && document.documentElement.dataset.colorMode === mode,
       [language === "zh" ? "提案" : "Proposals", theme],
     );
+    await page.locator(`.underline-nav a[href="${route}"][aria-current="page"]`).waitFor();
     const shell = await page.evaluate(() => ({
       icon: document.querySelector('link[rel="icon"]').getAttribute("href"),
       brand: document.querySelector(".global-bar .brand").innerHTML,
@@ -72,12 +84,19 @@ async page => {
     verify(await checkView(route, "zh", "dark") === brand, `${route}: brand differs`);
   }
   await page.locator('.underline-nav a[href="/proposals"]').click();
-  await page.getByText("该状态暂无提案。").waitFor();
+  await page.getByRole("heading", { name: "今日推荐 · 0" }).waitFor();
+  const pendingCategory = page.getByRole("region", { name: "待决策 · 2" });
+  await pendingCategory.getByRole("link", { name: pending.title }).waitFor();
+  await pendingCategory.getByText("待澄清", { exact: true }).waitFor();
+  await pendingCategory.getByRole("button", { name: "显示更多" }).click();
+  await pendingCategory.getByRole("link", { name: proposal.title }).waitFor();
+  await pendingCategory.getByRole("button", { name: "显示更多" }).waitFor({ state: "hidden" });
   await page.selectOption("#language-select", "en");
-  await page.getByText("No proposals with this status.").waitFor();
+  await page.getByRole("heading", { name: "Needs decision · 2" }).waitFor();
   await page.selectOption("#theme-select", "light");
 
-  await page.goto(`${origin}/proposals?id=p-test`);
+  await page.getByRole("link", { name: proposal.title }).click();
+  await page.waitForURL(`${origin}/proposals?id=p-test`);
   await page.getByRole("heading", { name: "Recommendation" }).waitFor();
   await page.getByRole("button", { name: "Approve" }).waitFor();
   await page.getByRole("textbox", { name: "Decision note" }).fill("Draft decision note");
@@ -106,5 +125,7 @@ async page => {
     verify(await page.locator("#language-select").isVisible(), `${route}: language control hidden on mobile`);
     verify(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth), `${route}: page overflows on mobile`);
   }
+  await page.getByRole("heading", { name: "Needs decision · 2" }).waitFor();
+  verify(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth), "Proposal overview overflows on mobile");
   verify(errors.length === 0, errors.join("\n"));
 }

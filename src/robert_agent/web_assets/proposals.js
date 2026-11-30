@@ -1,14 +1,13 @@
 "use strict";
 
-const filter = document.getElementById("proposal-filter");
 const message = document.getElementById("proposal-message");
-const list = document.getElementById("proposal-list");
+const overview = document.getElementById("proposal-overview");
 const detail = document.getElementById("proposal-detail");
 
 const labels = {
   en: {
-    status: "Status", pending: "Needs decision", held: "On hold", discarded: "Discarded",
-    approved: "Approved, awaiting admission", admitted: "Admitted", blocked: "Needs review", all: "All",
+    pending: "Needs decision", held: "On hold", discarded: "Discarded",
+    approved: "Approved, awaiting admission", admitted: "Admitted", blocked: "Needs review",
     today: "Today’s recommendations", investigating: "Investigating",
     priority: "Priority", recommendation: "Recommendation", feasibility: "Feasibility", analyzed_at: "Last evaluated",
     high: "High", medium: "Medium", low: "Low", ready: "Ready", investigate: "Investigation recommended",
@@ -16,7 +15,7 @@ const labels = {
     action_investigate: "Investigate", action_restore: "Restore", action_assign: "Evaluate selected repository",
     review_date: "Review again on", days: "Days to defer", repository_choice: "Repository", choose_repository: "Choose a repository",
     event_started: "Started", event_tag_sync: "Repository label", event_status_sync: "Ticket status",
-    loading: "Loading proposals…", empty: "No proposals with this status.", back: "Back to proposals",
+    loading: "Loading proposals…", more: "Show more", back: "Back to proposals",
     loadFailed: "Couldn't load proposals.", decisionFailed: "Couldn't save the decision.", notFound: "Proposal not found.",
     source: "View source ticket", summary: "Recommendation", scope: "Scope", exclusions: "Exclusions",
     verification: "Acceptance checks", risks: "Risks", evidence: "Code evidence", decisions: "Decision history",
@@ -32,8 +31,8 @@ const labels = {
     receipt_pending: "Pending delivery", receipt_sent: "Posted", receipt_failed: "Delivery failed", receipt_skipped: "Skipped",
   },
   zh: {
-    status: "状态", pending: "待决策", held: "暂缓", discarded: "已放弃",
-    approved: "已批准，待受理", admitted: "已受理", blocked: "待复核", all: "全部",
+    pending: "待决策", held: "暂缓", discarded: "已放弃",
+    approved: "已批准，待受理", admitted: "已受理", blocked: "待复核",
     today: "今日推荐", investigating: "调查中",
     priority: "优先级", recommendation: "推荐程度", feasibility: "可行性", analyzed_at: "最后分析",
     high: "高", medium: "中", low: "低", ready: "可处理", investigate: "建议先调查",
@@ -41,7 +40,7 @@ const labels = {
     action_investigate: "先调查", action_restore: "恢复", action_assign: "分析所选仓库",
     review_date: "重新评审日期", days: "延期天数", repository_choice: "仓库", choose_repository: "选择仓库",
     event_started: "已开工", event_tag_sync: "仓库标签", event_status_sync: "单据状态",
-    loading: "正在读取提案…", empty: "该状态暂无提案。", back: "返回提案列表",
+    loading: "正在读取提案…", more: "显示更多", back: "返回提案列表",
     loadFailed: "无法读取提案。", decisionFailed: "无法保存决策。", notFound: "找不到该提案。",
     source: "查看原单据", summary: "建议", scope: "处理范围", exclusions: "排除项",
     verification: "验收", risks: "风险", evidence: "代码证据", decisions: "决策记录",
@@ -292,6 +291,57 @@ function render(proposal, session) {
   }
 }
 
+function proposalPreview(proposal) {
+  const entry = node("li");
+  const link = node("a", proposal.title);
+  link.href = "/proposals?id=" + encodeURIComponent(proposal.proposal_id);
+  const feasibility = proposal.report.feasibility;
+  const metadata = appendJoined(node("p", undefined, "proposal-meta"), proposal.repository,
+    feasibility && translatedNode("span", feasibility, feasibility));
+  entry.append(link, metadata);
+  if (proposal.report.summary) entry.append(node("p", proposal.report.summary, "proposal-summary"));
+  return entry;
+}
+
+function categorySection(category) {
+  const heading = appendJoined(node("h2"), translatedNode("span", category.status), String(category.count));
+  heading.id = "proposal-category-" + category.status;
+  const section = node("section", undefined, "proposal-category");
+  section.setAttribute("aria-labelledby", heading.id);
+  section.append(heading);
+  if (!category.proposals.length) return section;
+
+  const list = node("ul", undefined, "proposal-list");
+  list.append(...category.proposals.map(proposalPreview));
+  section.append(list);
+  if (category.count > category.proposals.length) {
+    const more = translatedNode("button", "more");
+    more.type = "button";
+    more.setAttribute("aria-describedby", heading.id);
+    const feedback = node("p", undefined, "proposal-meta");
+    feedback.setAttribute("role", "status");
+    more.addEventListener("click", async () => {
+      more.disabled = true;
+      feedback.replaceChildren();
+      try {
+        const params = new URLSearchParams({ status: category.status, offset: list.childElementCount });
+        const data = await request("/api/proposals?" + params);
+        const entries = data.proposals.map(proposalPreview);
+        list.append(...entries);
+        if (!data.has_more) more.hidden = true;
+        translate();
+        entries[0]?.querySelector("a").focus();
+      } catch (error) {
+        showMessage(feedback, "loadFailed", error.status && error.message);
+      } finally {
+        more.disabled = false;
+      }
+    });
+    section.append(more, feedback);
+  }
+  return section;
+}
+
 async function load() {
   const id = new URLSearchParams(window.location.search).get("id");
   try {
@@ -309,23 +359,10 @@ async function load() {
       translate();
       return;
     }
-    const status = filter.value;
-    const data = await request("/api/proposals?status=" + encodeURIComponent(status));
-    if (filter.value !== status) return;
-    const entries = data.proposals.map(proposal => {
-      const entry = node("li");
-      const link = node("a", proposal.title);
-      link.href = "/proposals?id=" + encodeURIComponent(proposal.proposal_id);
-      entry.append(link, appendJoined(node("p", undefined, "proposal-meta"), proposal.repository,
-        translatedNode("span", proposal.status, proposal.status), proposal.created_at));
-      if (proposal.report.summary) entry.append(node("p", proposal.report.summary));
-      showAssessment(entry, proposal.report);
-      return entry;
-    });
-    list.replaceChildren(...entries);
+    const data = await request("/api/proposals/overview");
+    overview.replaceChildren(...data.categories.map(categorySection));
     message.removeAttribute("data-i18n");
     message.replaceChildren();
-    if (!entries.length) message.append(translatedNode("span", "empty"));
     translate();
   } catch (error) {
     message.removeAttribute("data-i18n");
@@ -333,8 +370,6 @@ async function load() {
   }
 }
 
-if (new URLSearchParams(window.location.search).has("id")) filter.closest("label").hidden = true;
-filter.addEventListener("change", load);
 RobertShell.bindPreferences((choice) => {
   language = choice;
   document.title = choice === "zh" ? "Robert · 提案" : "Robert · Proposals";

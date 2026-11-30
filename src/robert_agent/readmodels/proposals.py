@@ -4,13 +4,14 @@ from contextlib import closing
 from pathlib import Path
 
 from robert_agent.foundation.values import json_object
-from robert_agent.persistence import database
+from robert_agent.persistence import database, transactions
 from robert_agent.persistence.queries import proposal_feedback, proposals, sqlite_master
 
 
-VISIBLE_STATES = frozenset(
-    {"pending", "held", "discarded", "approved", "investigating", "admitted", "blocked", "today"}
-)
+CATEGORIES = ("today", "pending", "blocked", "investigating", "held", "approved", "admitted", "discarded")
+VISIBLE_STATES = frozenset(CATEGORIES)
+LIST_LIMIT = 100
+PREVIEW_LIMIT = 5
 
 
 def _view(row):
@@ -43,7 +44,27 @@ def _view(row):
     }
 
 
-def read(db_path, *, status=None, proposal_id=None, repo_ids=None):
+def overview(db_path, *, repo_ids=None):
+    categories = [{"status": status, "count": 0, "proposals": []} for status in CATEGORIES]
+    path = Path(db_path)
+    if not path.is_file():
+        return categories
+    with closing(database.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        transactions.begin(conn)
+        if not sqlite_master.table_exists(conn, "proposals"):
+            return categories
+        counts = {row["status"]: row for row in proposals.current_counts(conn, repo_ids=repo_ids)}
+        for category in categories:
+            ranked = category["status"] == "today"
+            status = "pending" if ranked else category["status"]
+            count = counts.get(status, {}).get("recommended_count" if ranked else "count", 0)
+            if count:
+                rows = proposals.current(conn, status=status, repo_ids=repo_ids, limit=PREVIEW_LIMIT, ranked=ranked)
+                category.update(count=count, proposals=[_view(row) for row in rows])
+    return categories
+
+
+def read(db_path, *, status=None, proposal_id=None, repo_ids=None, offset=0, limit=LIST_LIMIT):
     path = Path(db_path)
     if not path.is_file():
         return []
@@ -55,6 +76,8 @@ def read(db_path, *, status=None, proposal_id=None, repo_ids=None):
             proposal_id=proposal_id,
             status="pending" if status == "today" else status,
             repo_ids=repo_ids,
+            offset=offset,
+            limit=limit,
             ranked=status == "today",
         )
         views = [_view(row) for row in rows]
