@@ -111,7 +111,8 @@ class TapdOperatorReplyTests(TapdCycleCase):
         self.assertIn("Use master first; I will trigger the release PR separately.", text)
         self.assertIn("Local fix preserved; which target branch?", text)
         self.assertIn("@robert-wklken please fix this bug", text)
-        self.assertIn("Keep TAPD out of GitHub", text)
+        self.assertIn("may reference the standalone TAPD ticket number", text)
+        self.assertIn("Omit TAPD links", text)
         self.assertEqual(
             self.query(
                 "SELECT e.event_fingerprint FROM task_events te JOIN github_events e USING(event_id) "
