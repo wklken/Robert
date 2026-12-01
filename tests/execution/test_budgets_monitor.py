@@ -293,25 +293,24 @@ class PipelineMonitorTests(TemporaryWorkspace):
         # The launch caller still holds the original pre-reservation record.
         stale_run = {**run, "created_at": created, "started_at": None}
         process = SimpleNamespace(pid=123456789, poll=Mock(side_effect=[None, 0]))
-        driver = SimpleNamespace(
-            store=pre_pr_review,
-            db_path=self.db,
-            round_id=entry["round_id"],
-            processes={process.pid: process},
-            check_active=Mock(),
-            release_slot=Mock(),
-            recovery_workers=lambda: {"reviewer": {"timeout_seconds": 60}},
-            checkpoint_result=Mock(),
-            poll_seconds=0,
-        )
+
+        class WaitDriver(stages.StageCoordinator):
+            store = pre_pr_review
+
+        driver = WaitDriver(self.db, "task", "attempt", poll_seconds=0)
+        driver.processes[process.pid] = process
         with (
+            patch.object(driver, "check_active"),
+            patch.object(driver, "recovery_workers", return_value={"reviewer": {"timeout_seconds": 60}}),
+            patch.object(driver, "release_slot") as release_slot,
+            patch.object(driver, "checkpoint_result"),
             patch.object(stages, "datetime", FixedClock),
             patch.object(stages.worker_identity, "terminate_recorded_identity") as terminate,
             patch.object(stages, "_wait_for_group_exit", return_value=True),
         ):
-            stages.StageCoordinator._wait(driver, stale_run, {"pid": process.pid}, 60)
+            driver._wait(stale_run, {"pid": process.pid}, 60)
         terminate.assert_not_called()
-        self.assertTrue(driver.release_slot.call_args.args[1]["process_exited"])
+        self.assertTrue(release_slot.call_args.args[1]["process_exited"])
         with fixture_database.connect(self.db) as conn:
             saved = pre_pr_review.runs(conn, entry["round_id"])[0]
             self.assertEqual(saved["started_at"], reserved)

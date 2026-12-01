@@ -75,7 +75,8 @@ class TapdAdmissionTests(TapdCycleCase):
         text = prompt.read_text(encoding="utf-8")
         self.assertIn("tapd-request", text)
         self.assertIn("@robert-wklken in body", text)
-        self.assertIn("Keep TAPD out of GitHub", text)
+        self.assertIn("may reference the standalone TAPD ticket number", text)
+        self.assertIn("Omit TAPD links", text)
 
     def test_published_reply_completes_the_request_and_is_never_a_new_request(self):
         self.scan(comment("1", "<p>@robert-wklken 请分析一下这个需求</p>"))
