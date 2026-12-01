@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -5,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from robert_agent.adapters.git.review_revision import clean_head, git
-from robert_agent.foundation.commands import ControlDeadlineExceeded
+from robert_agent.foundation.commands import ControlDeadlineExceeded, ScopedDeadlineExceeded, limit_command_deadline
 
 
 class CleanHeadTests(unittest.TestCase):
@@ -33,6 +34,36 @@ class CleanHeadTests(unittest.TestCase):
 
 
 class UpstreamFetchTests(unittest.TestCase):
+    def test_fetch_backoff_respects_the_earliest_command_deadline(self):
+        for owner_deadline, scoped_deadline, expected in (
+            ("1", None, ControlDeadlineExceeded),
+            ("10", 1, ScopedDeadlineExceeded),
+        ):
+            with self.subTest(deadline=expected.__name__):
+                elapsed = 0.0
+
+                def transport(command, **kwargs):
+                    nonlocal elapsed
+                    elapsed += 0.75
+                    raise subprocess.CalledProcessError(128, command, stderr="fatal: connection reset")
+
+                def sleep(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                runner = Mock(side_effect=transport)
+                with (
+                    patch.dict(os.environ, {"_ROBERT_CONTROL_DEADLINE": owner_deadline}),
+                    limit_command_deadline(scoped_deadline),
+                    patch("time.monotonic", side_effect=lambda: elapsed),
+                    patch("time.sleep", side_effect=sleep),
+                    self.assertRaises(expected) as error,
+                ):
+                    git(".", "fetch", "upstream", "main", runner=runner)
+                self.assertIs(type(error.exception), expected)
+                self.assertLessEqual(elapsed, 1.0)
+                runner.assert_called_once()
+
     def test_fetch_retries_timeout_and_transient_transport_failure(self):
         cmd = ["git", "fetch", "upstream", "main"]
         runner = Mock(

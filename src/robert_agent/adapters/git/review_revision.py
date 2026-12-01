@@ -3,9 +3,8 @@
 from functools import partial
 import re
 import subprocess
-import time
 
-from robert_agent.foundation.commands import ControlDeadlineExceeded, run_command
+from robert_agent.foundation.commands import ControlDeadlineExceeded, run_command, wait_for_command_retry
 
 _TRANSIENT_FETCH = re.compile(
     r"connection (?:reset|refused|timed out)|i/o timeout|temporarily unavailable|"
@@ -36,7 +35,7 @@ def _fetch_upstream(command, path, runner):
         except subprocess.TimeoutExpired:
             if delay is None:
                 raise
-        time.sleep(delay)
+        wait_for_command_retry(command, delay)
 
 
 def git(path, *args, runner=subprocess.run):

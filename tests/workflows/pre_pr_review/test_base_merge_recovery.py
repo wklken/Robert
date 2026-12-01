@@ -140,8 +140,34 @@ class BaseMergeRecoveryTests(ReviewWorkspaceFixture):
         with self.assertRaises(subprocess.CalledProcessError):
             self.git(self.tree, "merge", "--no-ff", "--no-commit", self.current_base)
         (self.tree / "source.py").write_text("value = 9\n")
-        self.git(self.tree, "add", "source.py")
+        (self.tree / "unrelated.py").write_text("extra = True\n")
+        self.git(self.tree, "add", "source.py", "unrelated.py")
         self.git(self.tree, "commit", "-m", "resolve source conflict")
+        self.driver.plan["review_publication"] = "pr_first_v1"
+
+        with self.assertRaisesRegex(StageStopped, "changes paths outside the Git conflicts"):
+            self.driver.prepare()
+        self.assertNotIn("base_refresh_count", self.entry()["request"])
+
+        self.git(self.tree, "rm", "unrelated.py")
+        self.git(self.tree, "commit", "--amend", "--no-edit")
+        resolved = self.git(self.tree, "rev-parse", "HEAD")
+        self.driver.prepare()
+
+        saved = self.entry()
+        self.assertEqual(saved["manifest"]["head_sha"], resolved)
+        self.assertEqual(saved["manifest"]["base_sha"], self.current_base)
+        self.assertEqual(saved["request"]["base_refresh_count"], 1)
+
+    def test_retrigger_adopts_a_modify_delete_resolution_that_keeps_the_candidate(self):
+        self.git(self.upstream, "rm", "source.py")
+        self.git(self.upstream, "commit", "-m", "remove the source file upstream")
+        self.current_base = self.git(self.upstream, "rev-parse", "HEAD")
+        self.git(self.repo, "fetch", "upstream", self.current_base)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git(self.tree, "merge", "--no-ff", "--no-commit", self.current_base)
+        self.git(self.tree, "add", "source.py")
+        self.git(self.tree, "commit", "-m", "keep the candidate source")
         resolved = self.git(self.tree, "rev-parse", "HEAD")
         self.driver.plan["review_publication"] = "pr_first_v1"
 

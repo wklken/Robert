@@ -27,8 +27,9 @@ def resolved_conflict_tree(path, candidate, base, resolved):
             raise
     else:
         raise StageStopped("could not confirm the operator-resolved base conflict")
-    changed = git(path, "diff", "--name-only", "--no-renames", "-z", automatic_tree, resolved, "--")
-    if not changed or not set(changed.rstrip("\0").split("\0")).issubset(conflicts):
+    # With renames disabled, -z produces alternating status and verbatim path fields.
+    changed = git(path, "diff", "--name-status", "--no-renames", "-z", automatic_tree, resolved, "--")
+    if not set(changed.split("\0")[1::2]).issubset(conflicts):
         raise StageStopped("resolved base merge changes paths outside the Git conflicts")
     git(path, "diff", "--check", base, resolved, "--")
     return git(path, "rev-parse", resolved + "^{tree}")
