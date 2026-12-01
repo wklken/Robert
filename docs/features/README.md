@@ -19,6 +19,7 @@
 | [新 PR 的首轮 Review](pre-pr-review.md) | 草稿先行、归并报告、同一 PR 的定向修复和发布门禁 |
 | [多模型 PR 评审](multi-model-review.md) | 作者白名单、并发、文件交接、审查与恢复 |
 | [项目记忆与证据阶段](project-memory.md) | 技术提示、审计、发布回执与部署证明 |
+| [Agent Memory 与 Dream 部署](agent-memory-dream.md) | 独立环境、跨机器记忆、Worker hooks、cron 与新机器验收 |
 | [多 Agent 投票](multi-agent-vote.md) | 显式触发、澄清、独立选票、汇总与发布 |
 | [Agent 输入与阶段契约](agent-prompts.md) | 公共结构、阶段差异、上下文入口与交付协议 |
 

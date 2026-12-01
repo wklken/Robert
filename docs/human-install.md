@@ -166,6 +166,12 @@ workers:
 
 ## 5. 检查后再启动
 
+新机器还需完成 [Agent Memory 与 Dream 部署](features/agent-memory-dream.md)：
+安装独立工具环境和 Basic Memory，配置来源与模型，注册索引，接入实际 Worker profiles，
+准备采集和每日 Dream 的 cron 作业，并确认协调机的首轮回填记录。
+这些是部署必需项，Robert 的包安装、`init`、`doctor` 和 `service install` 不会自动完成。
+按该指南的权限边界验证召回、完成事件和 resume；尚未验证的项目记入部署待办。
+
 ```bash
 robert config validate --config ~/.config/robert/config.yml --output json
 robert doctor --config ~/.config/robert/config.yml --output json
@@ -204,7 +210,15 @@ Supervisor 自动重启子进程，但主机重启后仍需由宿主服务管理
 先查看 `robert service install --dry-run --output json`，再选择该流程中的 `robert service start`。
 不要混用两套服务管理方式。
 
+在确认模型处理及观察发布授权后，启用上述记忆指南中的 cron 作业：每 15 分钟采集，
+协调机每天按确认的时区执行 Dream。它们由 cron 调度，Robert 常驻程序沿用现有
+Supervisor 或宿主服务管理器。检查 cron 的真实执行日志及 Dream 结果。
+
 ## 7. 验证一个真实任务
 
 接着完成[第一个任务](first-task.md)：先请求一次分析评论，再按需要验证 PR 创建。
 服务状态正常只是“已启动”；只有看到匹配的任务记录和实际 GitHub 结果，才能确认对应链路已跑通。
+
+部署报告同时完成[记忆验收清单](features/agent-memory-dream.md#deployment-acceptance)，
+记录工具版本、实际 Worker 接入、采集发布、索引召回、cron 和 Dream 状态。
+有未完成项时明确说明，不能仅凭 Robert 服务正常宣称整机部署完成。

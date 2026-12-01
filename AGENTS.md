@@ -235,6 +235,14 @@ Paths below are relative to `src/robert_agent/`.
 
 ## Deployment checks
 
+- New-machine Robert deployments must also install and configure agent-memory,
+  Basic Memory, Worker profile hooks, and the cron jobs described in
+  [Agent Memory and Dream deployment](docs/features/agent-memory-dream.md).
+  Verify the enrolled source roster and the single Dream coordinator's initial
+  backfill records. Robert installation, init, doctor, and service commands do
+  not perform these companion setup steps. Report incomplete memory, recall,
+  collection, or Dream checks as deployment blockers; do not claim completion
+  from Robert process status alone.
 - During installation or upgrades, check the service account and configured
   workers. The `claude` and `tclaude` adapters request `bypassPermissions`,
   which Claude Code normally rejects when running as root.
