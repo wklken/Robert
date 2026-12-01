@@ -3,11 +3,12 @@
 from robert_agent.persistence.queries import github_events as db_read_github_events
 
 from robert_agent.persistence import database as db_database
-from robert_agent.persistence import errors as db_errors
+from robert_agent.persistence import errors as db_errors, transactions
 
 from robert_agent.persistence.queries import github_scan_batches as db_read_github_scan_batches
 from robert_agent.persistence.queries import wakeups as db_read_wakeups
 from robert_agent.persistence.queries import workstreams as db_read_workstreams
+from robert_agent.persistence.stores import github_scan_schedule
 from robert_agent.persistence.stores import wakeups as db_write_wakeups
 from robert_agent.adapters.github import sources as github_sources
 from contextlib import closing
@@ -296,6 +297,11 @@ def scan(config_path, *, runner=subprocess.run, refresh_context=False, tapd_runn
         with closing(db_database.connect(db_path, timeout=5)) as conn:
             pending = {row[0] for row in db_read_wakeups.find_for_scan(conn)}
         repos = [repo for repo in repos if repo["full_name"] in pending]
+    if len(repos) > 1:
+        with closing(db_database.connect(db_path, timeout=5)) as conn, conn:
+            transactions.begin(conn, immediate=True)
+            offset = github_scan_schedule.advance(conn, "context_refresh" if refresh_context else "poll", len(repos))
+        repos = repos[offset:] + repos[:offset]
     account_repositories = {}
     for repo in repos:
         account_repositories.setdefault(repo["github_account"], []).append(repo)

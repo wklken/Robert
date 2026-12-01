@@ -70,6 +70,53 @@ class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
         self.assertNotEqual(remote.head, original_head[0])
         git(driver.assigned_path, "merge-base", "--is-ancestor", original_head[0], remote.head)
 
+    def test_base_advance_after_reservation_revalidates_before_first_push(self):
+        driver, remote = self.setup_publication()
+        original_base = remote.base
+        launch = driver.launcher
+        before_effect = review_publication.Publication._before_effect
+
+        def advance_base(publication, effect, scope, **kwargs):
+            if effect == "initial_push" and remote.base == original_base:
+                self.assertFalse(publication.current.get("attempts"))
+                self.assertIsNone(remote.head)
+                upstream = self.git_fixture.upstream
+                git(upstream, "checkout", "main")
+                (upstream / "consumer.py").write_text("from source import value\n")
+                git(upstream, "add", "consumer.py")
+                git(upstream, "commit", "-m", "add a consumer of the changed source")
+                remote.base = git(upstream, "rev-parse", "HEAD")
+            return before_effect(publication, effect, scope, **kwargs)
+
+        def validate_candidate(**kwargs):
+            if not Path(kwargs["prompt_path"]).name.startswith("verify-candidate-"):
+                return launch(**kwargs)
+            self.assertIsNone(remote.head)
+            self.assertIsNone(remote.pr)
+            head = git(kwargs["worktree_path"], "rev-parse", "HEAD")
+            git(kwargs["worktree_path"], "merge-base", "--is-ancestor", remote.base, head)
+            self.launches["validate_candidate"] += 1
+            (Path(kwargs["log_dir"]) / "candidate-verification.json").write_text(
+                json.dumps({"head_sha": head, "base_sha": remote.base, "verification": self.verification})
+            )
+            return {"ok": True, "process_exited": True, "returncode": 0, "pid": 1073741824}
+
+        driver.launcher = validate_candidate
+        wait = driver.stopping.wait
+        with (
+            patch.object(review_publication.Publication, "_before_effect", new=advance_base),
+            patch.object(driver.stopping, "wait", side_effect=lambda seconds: False if seconds == 5 else wait(seconds)),
+        ):
+            self.assertTrue(driver.run()["ok"])
+
+        self.assertEqual(self.launches, {"implement": 1, "validate_candidate": 1, "reviewer-prompt.md": 1})
+        self.assertEqual(remote.events, ["push", "open", "review", "report", "description", "completion"])
+        with store.connect(self.db) as conn:
+            state = store.session(conn, round_id=driver.round_id)["request"]["review_publication"]
+        self.assertEqual(state["base_sha"], remote.base)
+        self.assertEqual(state["candidate_sha"], remote.head)
+        self.assertTrue(state["candidate_evidence"]["validation_run_id"])
+
     def test_base_advance_at_final_publication_resumes_the_same_review_and_pr(self):
         driver, remote = self.setup_publication()
         phase = driver.phase

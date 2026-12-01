@@ -17,10 +17,12 @@ The daemon owns scanner and publisher subprocesses. Their startup identity is pe
 
 Inside the scanner's control deadline, account reads, repository reads, and
 enabled TAPD scanning receive separate portions of the remaining command time.
-Unused time stays available for later sources. A source that exceeds its
-portion reports a scoped timeout, and scanning continues within the remaining
-budget. A failure of the whole scanner still uses the control lane's retry
-budget.
+Unused time stays available for later sources. Repository order rotates across
+scans and daemon restarts, with separate positions for regular polls and
+context refreshes. Later repositories can use time left by earlier ones.
+A source that exceeds its portion reports a scoped timeout, and scanning
+continues within the remaining budget. A failure of the whole scanner still
+uses the control lane's retry budget.
 
 `robert daemon run --once` and standalone `run once` retain the synchronous diagnostic path. The three lanes apply to the resident service.
 

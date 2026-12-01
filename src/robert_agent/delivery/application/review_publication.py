@@ -58,6 +58,11 @@ def _observed_times(remote=None):
     }
 
 
+def has_possible_remote_effect(reservation):
+    # _before_effect persists the attempt before invoking a remote command.
+    return bool(reservation) and any(reservation.get(key) for key in ("attempts", "initial_push", "pr"))
+
+
 class Publication:
     def __init__(self, db_path, round_id, task_id, attempt_id, *, check_active, config_path, runner=None):
         self.db_path, self.round_id, self.task_id, self.attempt_id = db_path, round_id, task_id, attempt_id
@@ -144,7 +149,7 @@ class Publication:
         self.current = updated
 
     def discard_unstarted(self, manifest):
-        """Retire a legacy reservation whose invalid base prevented every remote write."""
+        """Retire a reservation that cannot have performed a remote write."""
         with self._locked():
             if self.current is None:
                 return
@@ -152,7 +157,7 @@ class Publication:
                 self.current.get("snapshot_id") != manifest["snapshot_id"]
                 or self.current.get("candidate_sha") != manifest["head_sha"]
                 or self.current.get("base_sha") != manifest["base_sha"]
-                or any(self.current.get(key) for key in ("attempts", "initial_push", "pr"))
+                or has_possible_remote_effect(self.current)
             ):
                 raise StageStopped("cannot replace a review publication reservation after a possible remote effect")
             self._save(None)

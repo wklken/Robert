@@ -1,6 +1,7 @@
 """A busy session-binding checkpoint must preserve a running model stage."""
 
 import json
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -52,6 +53,64 @@ class StageBindingContentionTests(ReviewCoordinatorFixture):
         driver.processes[process.pid] = process
         driver.poll_seconds = 0
         return driver, run, process, launched
+
+    def test_busy_launch_checkpoint_retries_without_starting_another_process(self):
+        self.cycle([self.event()])
+        driver = self.coordinator()
+        driver.prepare()
+        worker = driver.request["workers"][0]
+        prompt = Path(driver.manifest["prompt_path"])
+        with database.connect(self.db) as conn:
+            run = store.new_run(
+                conn,
+                driver.round_id,
+                "review",
+                worker["name"],
+                driver.attempt_id,
+                driver.manifest["artifact_root"],
+                driver.manifest["prompt_sha256"],
+                worker["default_model"],
+            )
+            store.update_run(conn, run["run_id"], status="waiting")
+        launches = []
+
+        def launch(**_kwargs):
+            process = subprocess.Popen(
+                [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.readline()"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            self.addCleanup(identity.cleanup_new_process, process)
+            self.addCleanup(process.stdout.close)
+            self.addCleanup(process.stdin.close)
+            self.assertEqual(process.stdout.readline().strip(), "ready")
+            launches.append(process)
+            return {"ok": True, **identity.capture_process_identity(process.pid)}
+
+        update = store.update_run
+        writes = []
+
+        def update_run(conn, run_id, **fields):
+            if fields.get("status") == "running":
+                writes.append(run_id)
+                if len(writes) == 1:
+                    raise sqlite3.OperationalError("database is locked")
+            return update(conn, run_id, **fields)
+
+        driver.launcher = launch
+        with patch.object(store, "update_run", side_effect=update_run):
+            dispatch = driver.launch_with_slot(run, worker, prompt, driver.stage_environment(run))
+
+        self.assertEqual(len(launches), 1)
+        self.assertIsNone(launches[0].poll())
+        self.assertEqual(writes, [run["run_id"], run["run_id"]])
+        with database.connect(self.db) as conn:
+            saved = next(row for row in store.runs(conn, driver.round_id) if row["run_id"] == run["run_id"])
+        self.assertEqual(saved["status"], "running")
+        self.assertTrue(saved["slot_reserved"])
+        self.assertEqual(saved["dispatch"]["pid"], dispatch["pid"])
 
     def test_busy_binding_retries_without_stopping_worker_or_rewriting_unchanged_binding(self):
         driver, run, process, launched = self.running_stage()
