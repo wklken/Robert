@@ -20,9 +20,14 @@ from tests.support.review_coordinator import ReviewCoordinatorFixture
 
 
 class PrePRRetriggerProgressTests(ReviewCoordinatorFixture):
-    def start_checkpoint(self, *, legacy_snapshot=False, completed_repair=False):
+    def start_checkpoint(self, *, legacy_snapshot=False, completed_repair=False, deployment=False):
         config = yaml.safe_load(self.config_path.read_text())
-        config["repos"][0]["routes"] = {"new-pr": {"pre_pr_review": {"workers": ["claude"]}}}
+        review = {"workers": ["claude"]}
+        if deployment:
+            skill = self.root / "SKILL.md"
+            skill.write_text("---\nname: fast-local-k8s-context\n---\n")
+            review["deployment_validation"] = {"worker": "codex", "skill_path": str(skill)}
+        config["repos"][0]["routes"] = {"new-pr": {"pre_pr_review": review}}
         self.config_path.write_text(yaml.safe_dump(config))
         self.cycle(
             [
@@ -244,6 +249,23 @@ class PrePRRetriggerProgressTests(ReviewCoordinatorFixture):
         self.assertTrue(restarted.run()["ok"])
         self.assertEqual(self.stage_calls, ["implement", "review", "address"])
         self.assert_original_artifacts()
+
+    def test_retrigger_after_deployment_opt_out_keeps_original_review(self):
+        self.start_checkpoint(deployment=True)
+        self.assertIn("deployment_validation", self.checkpoint["request"]["plan"])
+        config = yaml.safe_load(self.config_path.read_text())
+        del config["repos"][0]["routes"]["new-pr"]["pre_pr_review"]["deployment_validation"]
+        self.config_path.write_text(yaml.safe_dump(config))
+
+        task, attempt = self.retrigger()
+        with fixture_database.connect(self.db) as conn:
+            resumed = store.session(conn, task_id=task)
+            self.assertEqual(resumed["round_id"], self.driver.round_id)
+            self.assertNotIn("deployment_validation", resumed["request"]["plan"])
+            self.assertEqual(store.runs(conn, resumed["round_id"]), self.original_runs)
+        restarted = Coordinator(self.db, task, attempt, launcher=self.launch_stage, poll_seconds=0.01)
+        self.assertTrue(restarted.run()["ok"])
+        self.assertEqual(self.stage_calls, ["implement", "review", "address"])
 
     def test_dirty_original_worktree_blocks_retrigger_without_losing_checkpoint(self):
         self.start_checkpoint()

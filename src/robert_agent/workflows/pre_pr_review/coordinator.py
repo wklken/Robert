@@ -1090,6 +1090,8 @@ class Coordinator(ReviewStages):
         if settings := self.plan.get("deployment_validation"):
             deployment = deployment_validation.verify(self, disposition, settings)
         deployment_summary = deployment_validation.disclosure(deployment) if deployment else None
+        if self.request.get("withdrawn_deployment_validation"):
+            deployment_summary = "恢复时已关闭本机 Minikube 门禁，本轮未要求部署验证。"
         self.stage = "finalize"
         self.phase(self.stage)
         draft["verification"] = response["verification"]
