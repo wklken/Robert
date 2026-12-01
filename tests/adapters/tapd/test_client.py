@@ -55,6 +55,18 @@ class TapdClientFixture(unittest.TestCase):
 
 
 class TapdClientTests(TapdClientFixture):
+    def test_status_update_writes_only_the_status_in_the_expected_workspace(self):
+        self.responses = [{"success": True, "id": STORY}, {"success": True, "id": "101"}]
+        self.client.update_ticket_status(WORKSPACE, "story", STORY, status="status_10")
+        self.assertEqual(
+            self.calls[0][0],
+            ["/opt/tapd", "--workspace-id", WORKSPACE, "--json", "story", "update", STORY, "--status=status_10"],
+        )
+        self.assertEqual(self.calls[0][1]["input"], b"")
+        with self.assertRaises(TapdError) as failure:
+            self.client.update_ticket_status(WORKSPACE, "story", STORY, status="status_10")
+        self.assertTrue(failure.exception.effect_unknown)
+
     def test_author_scan_reads_each_type_until_the_boundary_with_scoped_process_options(self):
         self.responses = [
             page(1, [comment("12", "2026-11-20 10:00:00"), comment("11", "2026-11-20 09:00:00")], limit=2),

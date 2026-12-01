@@ -80,6 +80,8 @@ def effective_route(config_result, repo, event, route_id=None):
                 "worker": configured[validation["worker"]],
                 "skill_path": validation["skill_path"],
             }
+        if post_review := review.get("post_review"):
+            resolved["pre_pr_review_plan"]["post_review"] = post_review
     if resolved["id"] == "review-pr":
         selected = route_config.review_workers_for_author(resolved, event.get("pr_author_login"))
         if len(selected) > 1:

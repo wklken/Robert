@@ -3,6 +3,18 @@
   "title": "Robert Config",
   "type": "object",
   "$defs": {
+    "tapdReviewTransition": {
+      "type": "object",
+      "required": ["from_statuses", "to_status"],
+      "additionalProperties": false,
+      "properties": {
+        "from_statuses": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "to_status": {"type": "string", "minLength": 1}
+      }
+    },
     "routeOverride": {
       "type": "object",
       "properties": {
@@ -60,6 +72,25 @@
                 "skill_path": {"type": "string", "minLength": 1}
               },
               "additionalProperties": false
+            },
+            "post_review": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "ready_for_review": {"type": "boolean"},
+                "tapd": {
+                  "type": "object",
+                  "required": ["project"],
+                  "minProperties": 2,
+                  "additionalProperties": false,
+                  "properties": {
+                    "project": {"type": "string", "minLength": 1},
+                    "story": {"$ref": "#/$defs/tapdReviewTransition"},
+                    "bug": {"$ref": "#/$defs/tapdReviewTransition"}
+                  }
+                }
+              }
             }
           },
           "additionalProperties": false

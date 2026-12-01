@@ -282,14 +282,24 @@ class TapdClient:
         if (
             kind not in _ENTRY_TYPES
             or (status is None) == (labels is None)
-            or (status is not None and (not isinstance(status, str) or not status or "\0" in status))
             or (
                 labels is not None
                 and (not labels or any(not label or "|" in label or "\0" in label for label in labels))
             )
         ):
             raise TapdError("invalid_input")
-        flag = f"--status={status}" if status is not None else "--label=" + "|".join(labels)
+        if status is not None:
+            self.update_ticket_status(workspace_id, kind, external_id, status=status)
+        else:
+            self._update_ticket(workspace_id, kind, external_id, "--label=" + "|".join(labels))
+
+    def update_ticket_status(self, workspace_id, kind, external_id, *, status):
+        """Write only the status; callers must guard the transition and read the result back."""
+        if kind not in _ENTRY_TYPES or not isinstance(status, str) or not status or "\0" in status:
+            raise TapdError("invalid_input")
+        self._update_ticket(workspace_id, kind, external_id, f"--status={status}")
+
+    def _update_ticket(self, workspace_id, kind, external_id, flag):
         result = self._request(workspace_id, [kind, "update", _id(external_id), flag], payload=b"")
         if result.get("success") is not True or result.get("id") != external_id:
             raise TapdError("invalid_response", effect_unknown=True)
