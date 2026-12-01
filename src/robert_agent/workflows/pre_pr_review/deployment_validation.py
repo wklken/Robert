@@ -113,6 +113,7 @@ def verify(driver, disposition, settings):
                     timeout_seconds=settings["worker"]["timeout_seconds"],
                 )
             ).text,
+            stage=STAGE,
         )
         driver.deployment_input = {"worktree": tree, "head_sha": head, "skill_sha256": skill_digest}
 

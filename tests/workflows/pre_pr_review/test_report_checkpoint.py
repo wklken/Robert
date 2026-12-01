@@ -98,6 +98,7 @@ class PrePRReportCheckpointTests(unittest.TestCase):
             attempt_id=self.attempt_id,
             manifest=self.manifest,
             plan={},
+            request={},
             stage=None,
             check_active=Mock(),
             evaluate=Mock(return_value=deepcopy(self.evaluation)),

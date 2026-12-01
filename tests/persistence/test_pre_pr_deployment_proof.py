@@ -4,11 +4,36 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
+from robert_agent.persistence import transactions
 from robert_agent.persistence.rounds import pre_pr_review as store
+from robert_agent.persistence.rounds import review as review_store
 from tests.support.pre_pr_review import PrePRReviewFixture
 
 
 class DeploymentProofTests(PrePRReviewFixture):
+    def test_shared_environment_admits_one_deployment_without_excluding_review_runs(self):
+        driver = self.start(["claude"], legacy=False)
+        with store.connect(self.db) as conn:
+            review_store.configure_process_pool(conn, 3)
+            runs = [
+                store.new_run(conn, driver.round_id, stage, worker, driver.attempt_id, self.root, "prompt")
+                for stage, worker in (
+                    ("validate_deployment", "codex"),
+                    ("validate_deployment", "claude"),
+                    ("review", "claude"),
+                )
+            ]
+            first, second, review = [run["run_id"] for run in runs]
+            for run_id in (first, second, review):
+                store.update_run(conn, run_id, status="waiting")
+            conn.commit()
+            transactions.begin(conn, immediate=True)
+            self.assertTrue(store.reserve_slot(conn, first))
+            self.assertFalse(store.reserve_slot(conn, second))
+            self.assertTrue(store.reserve_slot(conn, review))
+            store.release_slot(conn, first)
+            self.assertTrue(store.reserve_slot(conn, second))
+
     def test_opt_in_requires_sealed_deployment_evidence_for_the_final_sha(self):
         driver = self.start(["claude"], legacy=False)
         self.with_finding = True

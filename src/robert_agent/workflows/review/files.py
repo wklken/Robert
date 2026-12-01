@@ -471,15 +471,28 @@ def render_neutral_report(manifest, merged):
         lines.extend(["Reviewer 未报告 finding。", ""])
     lines.extend(["## Reviewer 覆盖范围与建议", ""])
     for reviewer in merged["reviewers"]:
-        coverage = json.dumps(reviewer["coverage"], ensure_ascii=False)
+        coverage = reviewer["coverage"]
+        reviewed = coverage["reviewed_paths"]
+        unreviewed = coverage["unreviewed_paths"]
         lines.extend(
             [
-                f"- {_code_span(reviewer['worker_id'])} ({_code_span(reviewer['model'])}) "
-                f"· {reviewer['merge_recommendation']}",
-                f"  - {'待核查' if reviewer['requires_judgment'] else '未标记额外核查'}",
-                f"  - {coverage}",
+                f"### {_code_span(reviewer['worker_id'])} ({_code_span(reviewer['model'])})",
+                "",
+                f"- 合并建议：{reviewer['merge_recommendation']}",
+                f"- {'待核查' if reviewer['requires_judgment'] else '未标记额外核查'}",
+                f"- 已审查 {len(reviewed)} 个文件，未审查 {len(unreviewed)} 个文件。",
+                "",
+                "<details>",
+                "<summary>文件清单与审查说明</summary>",
+                "",
             ]
         )
+        for label, paths in (("已审查", reviewed), ("未审查", unreviewed)):
+            if paths:
+                lines.extend([f"**{label}**", "", *(f"- {_code_span(path)}" for path in paths), ""])
+        if notes := coverage["notes"].strip():
+            lines.extend([*(f"> {line}" if line else ">" for line in notes.splitlines()), ""])
+        lines.extend(["</details>", ""])
     next_step = "核查报告与覆盖限制，按需处置。" if merged["requires_followup"] else "核对送审提交的验证证据。"
     lines.extend(["", f"下一步：{next_step}", ""])
     return "\n".join(lines)
