@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 from unittest.mock import patch
@@ -122,6 +123,32 @@ class PostReviewHandoffTests(PrePRPublicationFixture):
         ):
             self.assertTrue(driver.run()["ok"])
         self.assertEqual(remote.events.count("ready"), 1)
+
+    def test_tapd_handoff_skips_when_story_workflow_changes_before_write(self):
+        driver, _ = self.setup_publication(tapd=True, post_review=HANDOFF)
+        client = FakeClient()
+        original = client.get_item("100", "story", STORY)
+        changed = replace(original, workitem_type_id="1120001234000000002")
+        client.terminal_states = lambda _workspace, _kind, workitem_type_id: (
+            {original.status: "done"} if workitem_type_id == changed.workitem_type_id else {"status_3": "done"}
+        )
+        observations = iter((original, changed))
+
+        def get_item(_workspace, _kind, ticket):
+            return replace(next(observations, changed), status=client.status[ticket])
+
+        def set_status(_workspace, _kind, ticket, *, status):
+            client.status[ticket] = status
+
+        with (
+            patch("robert_agent.adapters.tapd.client.client_for", return_value=client),
+            patch.object(client, "get_item", side_effect=get_item),
+            patch.object(client, "update_ticket_status", side_effect=set_status, create=True) as update,
+        ):
+            self.assertTrue(driver.run()["ok"])
+
+        update.assert_not_called()
+        self.assertEqual(self.publication(driver)["complete"]["post_review"]["tapd"]["reason"], "source_changed")
 
     def test_revoked_opt_in_is_skipped_before_status_writes(self):
         driver, remote = self.setup_publication(post_review={"ready_for_review": True})

@@ -746,7 +746,7 @@ class Publication:
         # TAPD has no conditional status write. Re-read just before writing, and
         # always reconcile an ambiguous response against the current status.
         current = client.get_item(*target)
-        if current.archived or current.labels != item.labels:
+        if current.archived or current.labels != item.labels or current.workitem_type_id != item.workitem_type_id:
             return self._handoff_skipped("source_changed")
         if current.status == target_status:
             return {"status": "confirmed", "ticket_status": target_status}
