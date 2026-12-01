@@ -20,16 +20,20 @@ from tests.support.pre_pr_publication import PrePRPublicationFixture
 class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
     def test_base_advance_during_implementation_revalidates_the_merged_candidate(self):
         driver, remote = self.setup_publication()
+        self.verification[0]["command"] = ["python", "-m", "unittest"]
+        self.verification.append({**self.verification[0], "command": ["git", "commit", "-m", "implement"]})
         launch = driver.launcher
         original_head = []
+        validation_prompts = []
 
         def advance_base(**kwargs):
             if Path(kwargs["prompt_path"]).name.startswith("verify-candidate-"):
+                validation_prompts.append(Path(kwargs["prompt_path"]))
                 head = git(kwargs["worktree_path"], "rev-parse", "HEAD")
                 git(kwargs["worktree_path"], "merge-base", "--is-ancestor", remote.base, head)
                 self.launches["validate_candidate"] += 1
                 (Path(kwargs["log_dir"]) / "candidate-verification.json").write_text(
-                    json.dumps({"head_sha": head, "base_sha": remote.base, "verification": self.verification})
+                    json.dumps({"head_sha": head, "base_sha": remote.base, "verification": self.verification[:1]})
                 )
                 return {"ok": True, "process_exited": True, "returncode": 0, "pid": 1073741824}
             process = launch(**kwargs)
@@ -45,8 +49,24 @@ class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
 
         driver.launcher = advance_base
 
+        validate_output = driver.validate_output
+
+        def legacy_failure(run, validate, model):
+            if run["stage"] == "validate_candidate":
+                raise TypeError("unhashable type: 'list'")
+            return validate_output(run, validate, model)
+
+        with patch.object(driver, "validate_output", side_effect=legacy_failure):
+            with self.assertRaisesRegex(TypeError, "unhashable type"):
+                driver.run()
+        self.assertEqual(remote.events, [])
+        prompt_bytes = validation_prompts[0].read_bytes()
+
         self.assertTrue(driver.run()["ok"])
-        self.assertEqual(self.launches, {"implement": 1, "validate_candidate": 1, "reviewer-prompt.md": 1})
+        self.assertEqual(self.launches, {"implement": 1, "validate_candidate": 2, "reviewer-prompt.md": 1})
+        self.assertEqual(validation_prompts[0].read_bytes(), prompt_bytes)
+        self.assertTrue(validation_prompts[1].name.startswith("verify-candidate-retry-"))
+        self.assertIn("required_commands", validation_prompts[1].read_text())
         self.assertNotEqual(remote.head, original_head[0])
         git(driver.assigned_path, "merge-base", "--is-ancestor", original_head[0], remote.head)
 

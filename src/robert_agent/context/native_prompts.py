@@ -397,11 +397,11 @@ def address_findings_input(
     )
 
 
-def candidate_verification_input(manifest, candidate):
+def candidate_verification_input(manifest, candidate, required_commands):
     heads = {key: manifest[key] for key in ("head_sha", "base_sha")}
     return PromptInput(
         "review.validate_candidate",
-        heads,
+        {**heads, "required_commands": required_commands},
         _files_output(
             "candidate_verification",
             _REVIEW_DIR,

@@ -1,6 +1,31 @@
 """Required final gates without rewriting historical worker evidence."""
 
+import shlex
+
 from robert_agent.foundation.contracts.delivery import VerificationStatus
+
+
+def candidate_required_commands(checks):
+    """Keep required commands that can be rerun without creating another commit."""
+    commands = []
+    for check in checks:
+        if not check.get("required"):
+            continue
+        command = check["command"]
+        argv = command
+        if isinstance(command, str) and not any(char in command for char in ";&|<>()\n`$#\\"):
+            try:
+                argv = shlex.split(command)
+            except ValueError:
+                pass
+        if (
+            check["status"] == VerificationStatus.PASSED.value
+            and isinstance(argv, list)
+            and argv[:2] == ["git", "commit"]
+        ):
+            continue
+        commands.append(command)
+    return commands
 
 
 def final_verification_checks(checks):

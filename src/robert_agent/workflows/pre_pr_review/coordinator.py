@@ -32,7 +32,7 @@ from robert_agent.security import redaction
 from robert_agent.workflows.review import files, workspace, report_checkpoint
 from robert_agent.workflows.review.coordinator import ReviewStages
 from robert_agent.workflows.pre_pr_review import base_impact, final_verification, handoff_repair, final_repair
-from robert_agent.workflows.pre_pr_review.verification import final_verification_checks
+from robert_agent.workflows.pre_pr_review.verification import candidate_required_commands, final_verification_checks
 from robert_agent.workflows.pre_pr_review import (
     decisions,
     deployment_validation,
@@ -1408,14 +1408,26 @@ class Coordinator(ReviewStages):
             runner=self.publication_runner,
         )
 
-    def revalidate_candidate(self, draft):
+    def revalidate_candidate(self, draft, history):
         self.stage = "validate_candidate"
         self.phase(self.stage)
         manifest = self.manifest
         head, base = manifest["head_sha"], manifest["base_sha"]
+        required = candidate_required_commands(draft["verification"])
+        snapshot_id = manifest["snapshot_id"]
+        prompt_name = f"verify-candidate-{snapshot_id}.md"
+        previous_prompt = Path(manifest["artifact_root"]) / prompt_name
+        if any(
+            run["stage"] == self.stage
+            and run["status"] == ModelRunStatus.FAILED
+            and "unhashable type: 'list'" in (run["error"] or "")
+            and run["dispatch"].get("prompt_path") == str(previous_prompt)
+            for run in history
+        ):
+            prompt_name = f"verify-candidate-retry-{snapshot_id}.md"
         prompt = self.prompt(
-            f"verify-candidate-{manifest['snapshot_id']}.md",
-            render_prompt(candidate_verification_input(manifest, manifest["candidate"])).text,
+            prompt_name,
+            render_prompt(candidate_verification_input(manifest, manifest["candidate"], required)).text,
             stage=self.stage,
         )
 
@@ -1429,10 +1441,10 @@ class Coordinator(ReviewStages):
             ):
                 raise StageStopped("candidate verification is outside the pinned revision")
             checks = final_verification_checks(value["verification"])
-            original_required = {item["command"] for item in draft["verification"] if item.get("required")}
-            if not original_required.issubset(item["command"] for item in checks if item.get("required")):
-                raise ValueError("candidate verification omitted a previously required check")
             self.validate_submission({**draft, "verification": checks})
+            required_commands = [item["command"] for item in checks if item.get("required")]
+            if any(command not in required_commands for command in required):
+                raise ValueError("candidate verification omitted a previously required check")
             return {
                 "candidate_verification_path": str(path),
                 "candidate_verification_sha256": store.digest(path),
@@ -1467,7 +1479,7 @@ class Coordinator(ReviewStages):
             # when the assigned branch already contains the final repair.
             validation_id = (state.get("candidate_evidence") or {}).get("validation_run_id")
             if not state:
-                validation_id = self.revalidate_candidate(draft)
+                validation_id = self.revalidate_candidate(draft, history)
                 with store.connect(self.db_path) as conn:
                     history = store.runs(conn, self.round_id)
             validation_run = next((run for run in history if run["run_id"] == validation_id), None)
