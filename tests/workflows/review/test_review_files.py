@@ -345,6 +345,27 @@ class ReviewFilesTests(unittest.TestCase):
         self.assertIn("<details>", report)
         self.assertNotIn('"reviewed_paths":', report)
 
+    def test_deterministic_report_compacts_file_lists_that_exceed_the_comment_limit(self):
+        manifest = {**self.manifest, "review_report_mode": "deterministic_v1"}
+        self.result["requires_judgment"] = True
+        self.result["coverage"] = {
+            "reviewed_paths": [
+                f"src/api-gateway/components/versioned-services/handler_{index:04d}.py" for index in range(1000)
+            ],
+            "unreviewed_paths": ["src/skipped.py"],
+            "notes": "One generated file was excluded.",
+        }
+        merged = review_files.merge_reviewer_results(manifest, [self.record()])
+
+        report = review_files.render_neutral_report(manifest, merged)
+
+        self.assertLess(len(report), 65_400)
+        self.assertIn("已审查 1000 个文件，未审查 1 个文件。", report)
+        self.assertIn("One generated file was excluded.", report)
+        self.assertIn(self.result["findings"][0]["title"], report)
+        self.assertIn("完整文件清单", report)
+        self.assertEqual(len(merged["reviewers"][0]["coverage"]["reviewed_paths"]), 1000)
+
     def test_deterministic_report_checks_result_digest_and_judgment_field(self):
         manifest = {**self.manifest, "review_report_mode": "deterministic_v1"}
         with self.assertRaisesRegex(ValueError, "requires_judgment"):

@@ -36,16 +36,26 @@ def limit_command_deadline(deadline):
         _scoped_deadline.reset(token)
 
 
+def _effective_deadline(owner_deadline):
+    scoped_deadline = _scoped_deadline.get()
+    if scoped_deadline is not None and (owner_deadline is None or scoped_deadline < owner_deadline):
+        return scoped_deadline, ScopedDeadlineExceeded
+    return owner_deadline, ControlDeadlineExceeded
+
+
+def wait_for_command_retry(command, delay):
+    """Back off only when the active deadline leaves time for another attempt."""
+    deadline, deadline_error = _effective_deadline(control_deadline())
+    if deadline is not None and (not math.isfinite(deadline) or deadline - time.monotonic() <= delay):
+        raise deadline_error(command, delay)
+    time.sleep(delay)
+
+
 def run_command(command, *, runner=None, **kwargs):
     """Bound a command by its own cap and the active control deadlines."""
     timeout = kwargs.pop("timeout", None)
     owner_deadline = control_deadline()
-    scoped_deadline = _scoped_deadline.get()
-    deadline = owner_deadline
-    deadline_error = ControlDeadlineExceeded
-    if scoped_deadline is not None and (deadline is None or scoped_deadline < deadline):
-        deadline = scoped_deadline
-        deadline_error = ScopedDeadlineExceeded
+    deadline, deadline_error = _effective_deadline(owner_deadline)
     deadline_limits_call = False
     if deadline is not None:
         remaining = deadline - time.monotonic()

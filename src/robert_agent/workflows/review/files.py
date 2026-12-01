@@ -439,6 +439,33 @@ def neutral_report_identity(merged):
     }
 
 
+def _reviewer_coverage_lines(reviewer, *, include_paths):
+    coverage = reviewer["coverage"]
+    reviewed = coverage["reviewed_paths"]
+    unreviewed = coverage["unreviewed_paths"]
+    lines = [
+        f"### {_code_span(reviewer['worker_id'])} ({_code_span(reviewer['model'])})",
+        "",
+        f"- 合并建议：{reviewer['merge_recommendation']}",
+        f"- {'待核查' if reviewer['requires_judgment'] else '未标记额外核查'}",
+        f"- 已审查 {len(reviewed)} 个文件，未审查 {len(unreviewed)} 个文件。",
+        "",
+        "<details>",
+        "<summary>文件清单与审查说明</summary>",
+        "",
+    ]
+    if include_paths:
+        for label, paths in (("已审查", reviewed), ("未审查", unreviewed)):
+            if paths:
+                lines.extend([f"**{label}**", "", *(f"- {_code_span(path)}" for path in paths), ""])
+    elif reviewed or unreviewed:
+        lines.extend(["完整文件清单见 Robert 的原始评审产物。", ""])
+    if notes := coverage["notes"].strip():
+        lines.extend([*(f"> {line}" if line else ">" for line in notes.splitlines()), ""])
+    lines.extend(["</details>", ""])
+    return lines
+
+
 def render_neutral_report(manifest, merged):
     lines = [
         "# 候选提交 Review 汇总报告",
@@ -470,29 +497,15 @@ def render_neutral_report(manifest, merged):
     if not merged["items"]:
         lines.extend(["Reviewer 未报告 finding。", ""])
     lines.extend(["## Reviewer 覆盖范围与建议", ""])
-    for reviewer in merged["reviewers"]:
-        coverage = reviewer["coverage"]
-        reviewed = coverage["reviewed_paths"]
-        unreviewed = coverage["unreviewed_paths"]
-        lines.extend(
-            [
-                f"### {_code_span(reviewer['worker_id'])} ({_code_span(reviewer['model'])})",
-                "",
-                f"- 合并建议：{reviewer['merge_recommendation']}",
-                f"- {'待核查' if reviewer['requires_judgment'] else '未标记额外核查'}",
-                f"- 已审查 {len(reviewed)} 个文件，未审查 {len(unreviewed)} 个文件。",
-                "",
-                "<details>",
-                "<summary>文件清单与审查说明</summary>",
-                "",
-            ]
-        )
-        for label, paths in (("已审查", reviewed), ("未审查", unreviewed)):
-            if paths:
-                lines.extend([f"**{label}**", "", *(f"- {_code_span(path)}" for path in paths), ""])
-        if notes := coverage["notes"].strip():
-            lines.extend([*(f"> {line}" if line else ">" for line in notes.splitlines()), ""])
-        lines.extend(["</details>", ""])
     next_step = "核查报告与覆盖限制，按需处置。" if merged["requires_followup"] else "核对送审提交的验证证据。"
-    lines.extend(["", f"下一步：{next_step}", ""])
-    return "\n".join(lines)
+    footer = ["", f"下一步：{next_step}", ""]
+    coverage = [
+        line for reviewer in merged["reviewers"] for line in _reviewer_coverage_lines(reviewer, include_paths=True)
+    ]
+    report = "\n".join(lines + coverage + footer)
+    # Leave room for the publication header and marker within GitHub's comment limit.
+    if len(report) <= 65_000:
+        return report
+    for reviewer in merged["reviewers"]:
+        lines.extend(_reviewer_coverage_lines(reviewer, include_paths=False))
+    return "\n".join(lines + footer)
