@@ -10,16 +10,19 @@ import subprocess
 from robert_agent.adapters.git.remotes import github_repository
 from robert_agent.adapters.git.review_revision import clean_head, git
 from robert_agent.adapters.github import client
+from robert_agent.adapters.tapd import client as tapd_client
 from robert_agent.configuration.validation import validate_config
 from robert_agent.delivery.application import audit, effects, guards, reviewed_pr, tapd_publication, validation
 from robert_agent.delivery.lock import task_publication_lock
 from robert_agent.execution.stages import StageStopped, attempt_is_active
+from robert_agent.foundation import tapd_identity
 from robert_agent.foundation.commands import run_command
 from robert_agent.foundation.contracts.delivery import ReviewPublicationMode
 from robert_agent.foundation.timestamps import utc_timestamp
 from robert_agent.persistence import transactions
 from robert_agent.persistence.rounds import pre_pr_review as store
 from robert_agent.security.redaction import redact_report
+from robert_agent.work import tapd_policy
 from robert_agent.work.application.admission import ordinary_dispatch_allowed
 from robert_agent.work.queries import tapd_origin
 
@@ -63,6 +66,8 @@ class Publication:
         self.config_path = config_path
         self.current = None
         self.config = {}
+        self.post_review_plan = {}
+        self.post_review_config = {}
 
     def _run(self, command, **kwargs):
         kwargs.setdefault("timeout", 30)
@@ -165,6 +170,7 @@ class Publication:
         with store.connect(self.db_path) as conn:
             entry = self._entry(conn)
         self.current = entry["request"].get("review_publication")
+        self.post_review_plan = entry["request"]["plan"].get("post_review", {})
 
     def _authorize(self, *, expected=None):
         self.check_active()
@@ -187,6 +193,9 @@ class Publication:
                 or not ordinary_dispatch_allowed(conn, self.task_id, repo, config, publishing=True)
             ):
                 raise StageStopped("current source request does not authorize review publication")
+            self.post_review_config = (
+                repo.get("routes", {}).get("new-pr", {}).get("pre_pr_review", {}).get("post_review", {})
+            )
             ticket = tapd_origin(conn, scope["workstream_id"])
         if expected and any(scope.get(key) != value for key, value in expected.items()):
             raise StageStopped("review publication target changed")
@@ -272,9 +281,8 @@ class Publication:
         # Reserve before the command. Every retry first observes the effect.
         self._update(attempts={**attempts, effect: count + 1}, retry_attempts=overrides)
         if comment:
-            self._authorize_comment(effect)
-        else:
-            self._authorize(expected=self.current["authority"])
+            return self._authorize_comment(effect)
+        return self._authorize(expected=self.current["authority"])
 
     def _push(self, effect, scope, head, previous, base_proof):
         head_repo, remote = self._bind_remote(scope)
@@ -564,7 +572,7 @@ class Publication:
             )
 
     def finish_locked(self, normalized, head, base_proof, *, report_sha, dispositions_sha, summary):
-        """Complete GitHub effects while the coordinator owns the publication lock."""
+        """Complete publication effects while the coordinator owns the publication lock."""
         self._load_active()
         if not self.current or "report" not in self.current:
             raise StageStopped("final review publication requires the first-round report receipt")
@@ -588,6 +596,7 @@ class Publication:
         self._comment("completion", head, summary, base_proof=base_proof)
         self._pull(scope, pr["number"], expected_heads=(head,), require_marker=False)
         self._check_base(scope, base_proof)
+        handoff = self._post_review(scope, head, base_proof)
         final = {
             "initial": self.current["pr"],
             **intent,
@@ -595,6 +604,7 @@ class Publication:
             "report": self.current["report"],
             "completion": self.current["completion"],
             "description": self.current["description"],
+            **({"post_review": handoff} if handoff else {}),
         }
         if self.current.get("complete") != final:
             self._update(complete=final)
@@ -627,3 +637,122 @@ class Publication:
                 raise StageStopped("final pull request description could not be confirmed")
             outcome = "updated"
         self._update(description={"status": outcome, "body_sha256": _sha(pr["body"]), "confirmed_at": store.now()})
+
+    def _handoff_enabled(self, effect):
+        planned = self.post_review_plan.get(effect)
+        return planned and planned == self.post_review_config.get(effect)
+
+    def _post_review(self, scope, head, base_proof):
+        receipts = self.current.get("post_review", {})
+        for effect, perform in (("ready_for_review", self._mark_ready), ("tapd", self._transition_tapd)):
+            if not self.post_review_plan.get(effect) or effect in receipts:
+                continue
+            receipt = perform(scope, head, base_proof) if self._handoff_enabled(effect) else self._handoff_skipped()
+            receipts = {**receipts, effect: {**receipt, "head_sha": head, **_observed_times()}}
+            self._update(post_review=receipts)
+        return receipts
+
+    @staticmethod
+    def _handoff_skipped(reason="configuration_changed"):
+        return {"status": "skipped", "reason": reason}
+
+    def _handoff_pull(self, scope, head):
+        pr = self._pull(scope, self.current["pr"]["number"], expected_heads=(head,), require_marker=False)
+        if not isinstance(pr.get("draft"), bool):
+            raise StageStopped("review handoff could not confirm the GitHub draft state")
+        return pr
+
+    def _mark_ready(self, scope, head, base_proof):
+        if self._handoff_pull(scope, head)["draft"]:
+            self._before_effect("ready_for_review", scope, base_proof=base_proof)
+            if not self._handoff_enabled("ready_for_review"):
+                return self._handoff_skipped()
+            pr = self._handoff_pull(scope, head)
+            if pr["draft"]:
+                self._run(
+                    ["gh", "pr", "ready", str(pr["number"]), "--repo", scope["repo"]],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                if self._handoff_pull(scope, head)["draft"]:
+                    raise TransientPublicationError("GitHub Ready for review write not confirmed")
+        return {"status": "confirmed"}
+
+    def _tapd_target(self, scope, ticket):
+        planned = self.post_review_plan["tapd"]
+        if not ticket or ticket["repo"] != scope["repo"] or ticket["project_key"] != planned["project"]:
+            return None
+        parsed = tapd_identity.parse_ticket_url(ticket["url"])
+        if not parsed:
+            return None
+        host, workspace, kind, external_id = parsed
+        if (
+            ticket["state"] != "open"
+            or external_id != ticket["external_id"]
+            or tapd_identity.project_key(host, workspace) != planned["project"]
+            or kind not in planned
+        ):
+            return None
+        return workspace, kind, external_id
+
+    def _transition_tapd(self, scope, head, base_proof):
+        _, _, ticket = self._authorize(expected=self.current["authority"])
+        if not self._handoff_enabled("tapd"):
+            return self._handoff_skipped()
+        target = self._tapd_target(scope, ticket)
+        if target is None:
+            return self._handoff_skipped("source_out_of_scope")
+        try:
+            return self._write_tapd_status(scope, head, base_proof, target)
+        except tapd_client.TapdError as exc:
+            if exc.code == "not_found" and not self.current.get("attempts", {}).get("tapd_status"):
+                return self._handoff_skipped("source_not_found")
+            raise TransientPublicationError(f"TAPD post-review status could not be confirmed ({exc.code})") from exc
+
+    def _write_tapd_status(self, scope, head, base_proof, target):
+        settings = self.config["tapd"]
+        plan = self.post_review_plan["tapd"]
+        project = tapd_policy.project_for(settings, plan["project"])
+        _, kind, _ = target
+        rule = plan[kind]
+        target_status = rule["to_status"]
+        client = tapd_client.client_for(settings, self.config["data_dir"], runner=self.runner)
+        item = client.get_item(*target)
+        if item.archived:
+            return self._handoff_skipped("source_ended")
+        if tapd_policy.select_repository(item.labels, project["label_rules"])[:2] != ("selected", scope["repo"]):
+            return self._handoff_skipped("source_repository_changed")
+        if item.status == target_status:
+            return {"status": "confirmed", "ticket_status": target_status}
+        if item.status not in rule["from_statuses"] or item.status != self.current.get("tapd_status_from", item.status):
+            return self._handoff_skipped("source_status_changed")
+        if tapd_policy.is_ended(item.status, client.terminal_states(target[0], kind, item.workitem_type_id)):
+            return self._handoff_skipped("source_ended")
+        _, _, ticket = self._before_effect("tapd_status", scope, base_proof=base_proof)
+        if not self._handoff_enabled("tapd"):
+            return self._handoff_skipped()
+        if self._tapd_target(scope, ticket) != target:
+            return self._handoff_skipped("source_out_of_scope")
+        if self._handoff_pull(scope, head)["draft"] and self.post_review_plan.get("ready_for_review"):
+            return self._handoff_skipped("pull_request_is_draft")
+        if "tapd_status_from" not in self.current:
+            self._update(tapd_status_from=item.status)
+        # TAPD has no conditional status write. Re-read just before writing, and
+        # always reconcile an ambiguous response against the current status.
+        current = client.get_item(*target)
+        if current.archived or current.labels != item.labels:
+            return self._handoff_skipped("source_changed")
+        if current.status == target_status:
+            return {"status": "confirmed", "ticket_status": target_status}
+        if current.status != item.status:
+            return self._handoff_skipped("source_status_changed")
+        try:
+            client.update_ticket_status(*target, status=target_status)
+        except tapd_client.TapdError as exc:
+            if not exc.effect_unknown or client.get_item(*target).status != target_status:
+                raise
+        else:
+            if client.get_item(*target).status != target_status:
+                raise TransientPublicationError("TAPD post-review status write not confirmed")
+        return {"status": "confirmed", "ticket_status": target_status}

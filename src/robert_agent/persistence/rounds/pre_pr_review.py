@@ -1072,6 +1072,7 @@ def task_status_from_records(entry, model_runs, process_pool):
                         for name in ("initial_push", "pr", "report", "waiting", "blocked", "final_push", "completion")
                         if (receipt := publication.get(name))
                     },
+                    **({"post_review": publication["post_review"]} if publication.get("post_review") else {}),
                 }
             }
             if publication
