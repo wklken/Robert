@@ -14,7 +14,7 @@ from robert_agent.adapters.git.merge_preflight import check_merge_environment, M
 from robert_agent.context.native_prompts import address_findings_input, candidate_verification_input
 from robert_agent.context.prompts import render_prompt
 from robert_agent.delivery import contract
-from robert_agent.delivery.base_revisions import compatibility_refresh
+from robert_agent.delivery.base_revisions import compatibility_refresh, unchanged_patch_refresh
 from robert_agent.delivery.application import submission, validation, audit, review_publication
 from robert_agent.delivery.lock import task_publication_lock
 from robert_agent.execution import retry, stage_evidence
@@ -403,6 +403,12 @@ class Coordinator(ReviewStages):
         base_impact.verify_saved(self, self.request.get("base_compatibility"))
         with store.connect(self.db_path) as conn:
             saved_merge = store.session(conn, task_id=self.task_id)["request"].get("base_merge")
+        if not saved_merge and self.manifest.get("snapshot_id") and review_publication.enabled(self.plan):
+            recorded_base = self.manifest["base_sha"]
+            actual_base = git(self.assigned_path, "merge-base", recorded_base, self.manifest["head_sha"])
+            if recorded_base != actual_base:
+                self.publication().discard_unstarted(self.manifest)
+                self.save_candidate_snapshot(candidate, actual_base)
         if saved_merge:
             single_round.preserve_snapshot(self)
             # Reconcile the already charged operation against its pinned base
@@ -437,6 +443,8 @@ class Coordinator(ReviewStages):
             git(self.repo["repo_root"], "fetch", "upstream", base_sha)
             if self.manifest.get("base_sha") and self.manifest["base_sha"] != base_sha:
                 candidate = self.merge_current_base(candidate, base_sha)
+            elif not self.manifest.get("base_sha"):
+                base_sha = git(self.assigned_path, "merge-base", base_sha, candidate["head"])
             if self.final_feedback:
                 with store.connect(self.db_path) as conn:
                     transactions.begin(conn, immediate=True)
@@ -537,9 +545,17 @@ class Coordinator(ReviewStages):
         try:
             tree = git(self.assigned_path, "merge-tree", "--write-tree", final, current_base)
         except subprocess.CalledProcessError as exc:
-            raise StageStopped(
-                "current base conflicts with the preserved candidate; conflict resolution is required"
-            ) from exc
+            if (
+                exc.returncode != 1
+                or current == final
+                or not self.request.get("retried_from_task")
+                or not review_publication.enabled(self.plan)
+                or single_round.review_started(self)
+            ):
+                raise StageStopped(
+                    "current base conflicts with the preserved candidate; conflict resolution is required"
+                ) from exc
+            tree = base_impact.resolved_conflict_tree(self.assigned_path, final, current_base, current)
         checkpoint = {
             "version": 1,
             "round_id": self.round_id,
@@ -616,15 +632,14 @@ class Coordinator(ReviewStages):
         root = self.repo["repo_root"]
         reviewed = self.manifest["base_sha"]
         git(root, "fetch", "upstream", current)
-        certificate = compatibility_refresh(
-            root,
-            reviewed,
-            current,
-            final,
-            round_id=self.round_id,
-            snapshot_id=self.manifest["snapshot_id"],
-            candidate=self.manifest["head_sha"],
-        )
+        identity = {
+            "round_id": self.round_id,
+            "snapshot_id": self.manifest["snapshot_id"],
+            "candidate": self.manifest["head_sha"],
+        }
+        certificate = compatibility_refresh(root, reviewed, current, final, **identity)
+        if not certificate and review_publication.enabled(self.plan) and single_round.review_started(self):
+            certificate = unchanged_patch_refresh(root, reviewed, current, final, **identity)
         if not certificate:
             self.base_refresh = None
             return False
@@ -1333,7 +1348,9 @@ class Coordinator(ReviewStages):
                     for history in failed.values()
                     if history[-1]["status"] == ModelRunStatus.FAILED
                 ]
-                transient = isinstance(exc, review_publication.TransientPublicationError)
+                transient = isinstance(
+                    exc, (review_publication.TransientPublicationError, review_publication.PublicationBaseChanged)
+                )
                 can_retry = (
                     bool(counts)
                     and max(counts) < retry.MAX_ATTEMPTS

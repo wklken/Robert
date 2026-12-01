@@ -74,6 +74,43 @@ def compatibility_refresh(path, reviewed, current, final, *, round_id, snapshot_
     return {"version": 1, "round_id": round_id, "snapshot_id": snapshot_id, "candidate_sha": candidate, **proof}
 
 
+def unchanged_patch_refresh(path, reviewed, current, final, *, round_id, snapshot_id, candidate, runner=subprocess.run):
+    """Prove that a managed PR can publish the same reviewed patch onto a newer base."""
+    try:
+        for ancestor, descendant in ((reviewed, current), (reviewed, candidate), (candidate, final)):
+            git(path, "merge-base", "--is-ancestor", ancestor, descendant, runner=runner)
+        merge_tree = git(path, "merge-tree", "--write-tree", current, final, runner=runner)
+        diff = ("diff", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "-z")
+        reviewed_patch = git(path, *diff, reviewed, final, "--", runner=runner)
+        if not reviewed_patch or git(path, *diff, current, merge_tree, "--", runner=runner) != reviewed_patch:
+            return None
+    except ControlDeadlineExceeded:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return {
+        "version": 1,
+        "kind": "unchanged_patch",
+        "round_id": round_id,
+        "snapshot_id": snapshot_id,
+        "candidate_sha": candidate,
+        "reviewed_base_sha": reviewed,
+        "base_sha": current,
+        "final_sha": final,
+        "merge_tree_sha": merge_tree,
+    }
+
+
+def verify_refresh(
+    path, reviewed, current, final, *, certificate, round_id, snapshot_id, candidate, runner=subprocess.run
+):
+    """Recompute the selected proof against the supplied Git revisions."""
+    refresh = unchanged_patch_refresh if certificate.get("kind") == "unchanged_patch" else compatibility_refresh
+    return refresh(
+        path, reviewed, current, final, round_id=round_id, snapshot_id=snapshot_id, candidate=candidate, runner=runner
+    )
+
+
 def _source_refresh(path, reviewed, current, final, *, runner, mixed=False):
     try:
         git(path, "merge-base", "--is-ancestor", reviewed, current, runner=runner)

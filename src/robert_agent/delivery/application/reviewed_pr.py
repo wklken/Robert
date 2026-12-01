@@ -6,7 +6,7 @@ import subprocess
 from robert_agent.adapters.git.remotes import github_repository
 from robert_agent.adapters.git.review_revision import git, remote_branch_sha
 from robert_agent.delivery import values
-from robert_agent.delivery.base_revisions import compatibility_refresh, documentation_refresh
+from robert_agent.delivery.base_revisions import documentation_refresh, verify_refresh
 from robert_agent.foundation.commands import ControlDeadlineExceeded
 from robert_agent.persistence.queries import github_actions
 
@@ -20,22 +20,21 @@ def verify_branch(scope, remote, branch, expected, run_command):
         return False
 
 
-def base_is_current(scope, run_command):
+def observe_base(scope, run_command):
     try:
         upstream = git(scope["worktree_path"], "remote", "get-url", "upstream", runner=run_command)
+        if github_repository(upstream) != scope["repo"].casefold():
+            return None
+        return remote_branch_sha(scope["worktree_path"], upstream, scope["base_branch"], runner=run_command)
     except ControlDeadlineExceeded:
         raise
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    if github_repository(upstream) != scope["repo"].casefold():
-        return False
-    try:
-        current = remote_branch_sha(scope["worktree_path"], upstream, scope["base_branch"], runner=run_command)
-        return base_matches(scope, current, run_command)
-    except ControlDeadlineExceeded:
-        raise
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return None
+
+
+def base_is_current(scope, run_command):
+    current = observe_base(scope, run_command)
+    return current is not None and base_matches(scope, current, run_command)
 
 
 def base_matches(scope, current, run_command):
@@ -57,11 +56,12 @@ def base_matches(scope, current, run_command):
                 }
                 if any(not value or saved.get(key) != value for key, value in binding.items()):
                     return False
-                actual = compatibility_refresh(
+                actual = verify_refresh(
                     scope["worktree_path"],
                     reviewed,
                     saved["base_sha"],
                     proof["head_sha"],
+                    certificate=saved,
                     round_id=proof["round_id"],
                     snapshot_id=proof["snapshot_id"],
                     candidate=proof["candidate_sha"],
@@ -90,14 +90,17 @@ def base_matches(scope, current, run_command):
             return False
         if current == proof["base_sha"]:
             return True
+        if saved and saved.get("kind") == "unchanged_patch":
+            return False
         git(scope["worktree_path"], "fetch", "upstream", current, runner=run_command)
         if saved and saved.get("version") == 1:
             return bool(
-                compatibility_refresh(
+                verify_refresh(
                     scope["worktree_path"],
                     reviewed,
                     current,
                     proof["head_sha"],
+                    certificate=saved,
                     round_id=proof["round_id"],
                     snapshot_id=proof["snapshot_id"],
                     candidate=proof["candidate_sha"],

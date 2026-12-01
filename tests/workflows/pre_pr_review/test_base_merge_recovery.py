@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import subprocess
 from types import MethodType, SimpleNamespace
 from unittest.mock import patch
 
@@ -130,6 +131,26 @@ class BaseMergeRecoveryTests(ReviewWorkspaceFixture):
         self.assertNotIn("base_merge", saved["request"])
         self.assertEqual(saved["request"]["base_refresh_count"], 1)
         self.assertTrue((Path(saved["manifest"]["worktree_path"]) / "base_feature.py").exists())
+
+    def test_retrigger_adopts_only_changes_needed_to_resolve_the_conflict(self):
+        (self.upstream / "source.py").write_text("value = 7\n")
+        self.git(self.upstream, "commit", "-am", "also change source")
+        self.current_base = self.git(self.upstream, "rev-parse", "HEAD")
+        self.git(self.repo, "fetch", "upstream", self.current_base)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git(self.tree, "merge", "--no-ff", "--no-commit", self.current_base)
+        (self.tree / "source.py").write_text("value = 9\n")
+        self.git(self.tree, "add", "source.py")
+        self.git(self.tree, "commit", "-m", "resolve source conflict")
+        resolved = self.git(self.tree, "rev-parse", "HEAD")
+        self.driver.plan["review_publication"] = "pr_first_v1"
+
+        self.driver.prepare()
+
+        saved = self.entry()
+        self.assertEqual(saved["manifest"]["head_sha"], resolved)
+        self.assertEqual(saved["manifest"]["base_sha"], self.current_base)
+        self.assertEqual(saved["request"]["base_refresh_count"], 1)
 
     def test_merge_checkpoint_survives_commit_before_snapshot_save(self):
         native_git = module.git

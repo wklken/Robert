@@ -18,6 +18,112 @@ from tests.support.pre_pr_publication import PrePRPublicationFixture
 
 
 class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
+    def test_base_advance_during_implementation_revalidates_the_merged_candidate(self):
+        driver, remote = self.setup_publication()
+        launch = driver.launcher
+        original_head = []
+
+        def advance_base(**kwargs):
+            if Path(kwargs["prompt_path"]).name.startswith("verify-candidate-"):
+                head = git(kwargs["worktree_path"], "rev-parse", "HEAD")
+                git(kwargs["worktree_path"], "merge-base", "--is-ancestor", remote.base, head)
+                self.launches["validate_candidate"] += 1
+                (Path(kwargs["log_dir"]) / "candidate-verification.json").write_text(
+                    json.dumps({"head_sha": head, "base_sha": remote.base, "verification": self.verification})
+                )
+                return {"ok": True, "process_exited": True, "returncode": 0, "pid": 1073741824}
+            process = launch(**kwargs)
+            if "ROBERT_PRE_PR_CANDIDATE_DIR" in kwargs["trusted_environment"]:
+                original_head.append(git(kwargs["worktree_path"], "rev-parse", "HEAD"))
+                upstream = self.git_fixture.upstream
+                git(upstream, "checkout", "main")
+                (upstream / "consumer.py").write_text("from source import value\n")
+                git(upstream, "add", "consumer.py")
+                git(upstream, "commit", "-m", "add a consumer of the changed source")
+                remote.base = git(upstream, "rev-parse", "HEAD")
+            return process
+
+        driver.launcher = advance_base
+
+        self.assertTrue(driver.run()["ok"])
+        self.assertEqual(self.launches, {"implement": 1, "validate_candidate": 1, "reviewer-prompt.md": 1})
+        self.assertNotEqual(remote.head, original_head[0])
+        git(driver.assigned_path, "merge-base", "--is-ancestor", original_head[0], remote.head)
+
+    def test_base_advance_at_final_publication_resumes_the_same_review_and_pr(self):
+        driver, remote = self.setup_publication()
+        phase = driver.phase
+        old_base = remote.base
+
+        def advance_base(stage):
+            phase(stage)
+            if stage == "publishing_review_completion" and remote.base == old_base:
+                upstream = self.git_fixture.upstream
+                git(upstream, "checkout", "main")
+                (upstream / "dashboard.vue").write_text("<template>New dashboard</template>\n")
+                git(upstream, "add", "dashboard.vue")
+                git(upstream, "commit", "-m", "advance master during final publication")
+                remote.base = git(upstream, "rev-parse", "HEAD")
+
+        driver.phase = advance_base
+        wait = driver.stopping.wait
+        with patch.object(
+            driver.stopping, "wait", side_effect=lambda seconds: False if seconds == 5 else wait(seconds)
+        ):
+            self.assertTrue(driver.run()["ok"])
+
+        self.assertEqual(self.launches, {"implement": 1, "reviewer-prompt.md": 1})
+        self.assertEqual(remote.events, ["push", "open", "review", "report", "description", "completion"])
+        with store.connect(self.db) as conn:
+            proof = store.session(conn, round_id=driver.round_id)["proof"]
+        self.assertEqual(proof["reviewed_base_sha"], old_base)
+        self.assertEqual(proof["base_sha"], remote.base)
+        self.assertEqual(proof["base_refresh"]["kind"], "unchanged_patch")
+
+    def test_saved_invalid_base_can_recover_only_before_remote_effects(self):
+        driver, remote = self.setup_publication()
+        driver.prepare()
+        before = driver.manifest["head_sha"]
+        upstream = self.git_fixture.upstream
+        git(upstream, "checkout", "main")
+        (upstream / "README.md").write_text("Update documentation\n")
+        git(upstream, "add", "README.md")
+        git(upstream, "commit", "-m", "advance base with documentation")
+        remote.base = git(upstream, "rev-parse", "HEAD")
+        git(driver.repo["repo_root"], "fetch", "upstream", remote.base)
+        driver.save_candidate_snapshot(driver.manifest["candidate"], remote.base)
+        misbound = {
+            "snapshot_id": driver.manifest["snapshot_id"],
+            "candidate_sha": before,
+            "base_sha": remote.base,
+        }
+
+        def save_reservation(reservation):
+            with store.connect(self.db) as conn:
+                transactions.begin(conn, immediate=True)
+                entry = store.session(conn, round_id=driver.round_id)
+                request = {**entry["request"], "review_publication": reservation}
+                store.update(conn, driver.round_id, request_json=json.dumps(request))
+
+        save_reservation({**misbound, "attempts": {"initial_push": 1}})
+        with self.assertRaisesRegex(StageStopped, "possible remote effect"):
+            driver.run()
+        self.assertEqual(remote.events, [])
+        with store.connect(self.db) as conn:
+            entry = store.session(conn, round_id=driver.round_id)
+            self.assertEqual(entry["request"]["review_publication"]["attempts"], {"initial_push": 1})
+
+        save_reservation(misbound)
+        self.assertTrue(driver.run()["ok"])
+
+        self.assertEqual(self.launches, {"implement": 1, "reviewer-prompt.md": 1})
+        self.assertEqual(remote.head, before)
+        self.assertEqual(remote.events.count("open"), 1)
+        with store.connect(self.db) as conn:
+            entry = store.session(conn, round_id=driver.round_id)
+            self.assertNotEqual(entry["snapshot_id"], misbound["snapshot_id"])
+            self.assertEqual(entry["request"]["review_publication"]["snapshot_id"], entry["snapshot_id"])
+
     def test_unknown_create_or_report_is_adopted_without_repeating_models_or_comments(self):
         driver, remote = self.setup_publication(("claude", "codex"))
         remote.lose = "open"
