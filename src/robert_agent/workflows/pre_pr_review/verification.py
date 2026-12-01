@@ -5,9 +5,10 @@ import shlex
 from robert_agent.foundation.contracts.delivery import VerificationStatus
 
 
-def candidate_required_commands(checks):
-    """Keep required commands that can be rerun without creating another commit."""
+def candidate_required_commands(checks, *, base, head):
+    """Keep repeatable gates and bind the candidate diff to the refreshed snapshot."""
     commands = []
+    pinned_diff = False
     for check in checks:
         if not check.get("required"):
             continue
@@ -24,8 +25,12 @@ def candidate_required_commands(checks):
             and argv[:2] == ["git", "commit"]
         ):
             continue
+        if argv == ["git", "diff", "--check", "HEAD^", "HEAD"]:
+            argv = ["git", "diff", "--check", base, head]
+            command = shlex.join(argv) if isinstance(command, str) else argv
+            pinned_diff = True
         commands.append(command)
-    return commands
+    return commands, pinned_diff
 
 
 def final_verification_checks(checks):

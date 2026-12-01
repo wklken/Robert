@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from robert_agent.delivery.contract import InvalidSubmission
 from robert_agent.workflows.pre_pr_review import coordinator
-from robert_agent.workflows.pre_pr_review.verification import final_verification_checks
+from robert_agent.workflows.pre_pr_review.verification import candidate_required_commands, final_verification_checks
 from tests.support.review_workspace import ReviewWorkspaceFixture
 
 
@@ -265,6 +265,33 @@ class FinalVerificationTests(ReviewWorkspaceFixture):
         (self.repo / "source.py").write_text("value = 99\n")
         with self.assertRaises(ValueError):
             self.address()
+
+
+class CandidateVerificationPolicyTests(unittest.TestCase):
+    def test_pins_only_the_plain_candidate_diff_check(self):
+        base, head = "a" * 40, "b" * 40
+        checks = [
+            check() | {"command": ["git", "diff", "--check", "HEAD^", "HEAD"]},
+            check() | {"command": "git diff --check 'HEAD^' HEAD"},
+            check() | {"command": "git diff --check HEAD^ HEAD && python -m unittest"},
+            check() | {"command": ["git", "diff", "--check", "HEAD^", "HEAD", "--", "source.py"]},
+            check() | {"command": ["git", "commit", "-m", "Implement"]},
+        ]
+        before = deepcopy(checks)
+
+        required, pinned_diff = candidate_required_commands(checks, base=base, head=head)
+
+        self.assertTrue(pinned_diff)
+        self.assertEqual(
+            required,
+            [
+                ["git", "diff", "--check", base, head],
+                f"git diff --check {base} {head}",
+                checks[2]["command"],
+                checks[3]["command"],
+            ],
+        )
+        self.assertEqual(checks, before)
 
 
 class FinalVerificationPolicyTests(unittest.TestCase):
