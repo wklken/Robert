@@ -99,6 +99,15 @@ class PromptScopeTests(unittest.TestCase):
         self.assertIn("what changed or what you concluded", prompt)
         self.assertNotIn('"receipt_summary":', self.render("classification-result"))
 
+    def test_task_skill_lookup_uses_one_search_root(self):
+        for route_id in ("new-pr", "update-existing-pr", "comment-analysis"):
+            with self.subTest(route_id=route_id):
+                prompt = self.render(route_id)
+                self.assertEqual(prompt.count(".agents/skills"), 1)
+                self.assertIn("search recursively in `.agents/skills` under the Worker's home directory", prompt)
+                self.assertIn("Keep optional skill lookups separate from independent checks", prompt)
+        self.assertNotIn(".agents/skills", self.render("classification-result"))
+
     def test_task_prompt_exposes_ordered_sections_and_stage_identity(self):
         prompt = self.render("new-pr")
         headings = [line for line in prompt.splitlines() if line.startswith("## ")]
@@ -194,6 +203,7 @@ class PromptScopeTests(unittest.TestCase):
         for forbidden in (
             "/private/controller.sqlite3",
             "/runtime/",
+            ".agents/skills",
             "Submission acknowledgement:",
             "<<'JSON'",
             "waiting_for_user",

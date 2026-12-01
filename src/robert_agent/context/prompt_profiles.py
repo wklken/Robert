@@ -31,7 +31,9 @@ STAGES = {
     "review.validate_deployment": StageProfile("atomic-files", ("deployment_validation",)),
     "review.verify_final": StageProfile("atomic-files", ("final_review",), boundary="review"),
     "review.repair_handoff": StageProfile("atomic-files", ("repaired_handoff",), boundary="review"),
-    "review.address_findings": StageProfile("atomic-files", ("review_dispositions",), guidance=("receipt-summary",)),
+    "review.address_findings": StageProfile(
+        "atomic-files", ("review_dispositions",), guidance=("skill-discovery", "receipt-summary")
+    ),
     "review.synthesize": StageProfile(
         "atomic-files", ("review_evaluation",), boundary="review", guidance=("receipt-summary",)
     ),
@@ -54,7 +56,7 @@ GUIDANCE = {
         ("tapd", "Work", ("tapd",)),
         ("backport", "Work", ("backport",)),
         ("worker", "Boundaries", ("worker-boundaries",)),
-        ("worker", "Work", ("collaboration", "resume", "skills", "memory", "knowledge")),
+        ("worker", "Work", ("collaboration", "resume", "skill-discovery", "skills", "memory", "knowledge")),
         ("worker", "Verification", ("unit-tests", "verification")),
         ("worker", "Delivery", ("memory-delta", "memory-used", "remediation-evidence", "receipt-summary")),
         (

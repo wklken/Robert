@@ -478,6 +478,8 @@ def worker_prompt_input(
             recommended_skills=route_result.get("recommended_skills", required_skills),
         )
         runtime_guidance, runtime_values, command = _runtime_guidance(context, task["task_id"], attempt_id)
+        if expected_output != OutputType.CLASSIFICATION_RESULT:
+            guidance.append("skill-discovery")
         guidance += ["skills", *runtime_guidance]
         values.update(runtime_values)
         command += ("--output-type", expected_output)
