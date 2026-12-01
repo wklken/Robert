@@ -121,7 +121,13 @@ def render_prompt(request: PromptInput, *, stage_version: int | None = None) -> 
         _check_item(item, tools=profile.tools)
     if request.guidance and not request.stage.startswith(("task.", "maintenance.")):
         raise ValueError("this stage does not accept worker guidance")
-    if request.stage == "maintenance.repair" and {"runtime", "snapshot", "heartbeat", "skills"} & set(request.guidance):
+    if request.stage == "maintenance.repair" and {
+        "runtime",
+        "snapshot",
+        "heartbeat",
+        "skill-discovery",
+        "skills",
+    } & set(request.guidance):
         raise ValueError("restricted repair cannot receive host runtime or skill instructions")
     if not profile.tools and request.authority.get("tools"):
         raise ValueError("no-tools stage cannot receive tool capabilities")

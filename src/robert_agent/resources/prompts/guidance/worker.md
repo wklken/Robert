@@ -1,6 +1,10 @@
 ## worker-boundaries
 - Never publish GitHub side effects directly; return planned actions for Robert's audit and publisher.
 
+## skill-discovery
+- Use the session's skill catalog when available. To locate a local skill by name, search recursively in `.agents/skills` under the Worker's home directory for its `SKILL.md`, including nested directories and installed skill symlinks. Match the skill name and any plugin or bundle namespace against the discovered entry.
+- Keep optional skill lookups separate from independent checks so a missing optional entry does not stop those checks.
+
 ## skills
 - You may use any installed local skill. recommended_skills are guidance, not a checklist. Use required_skills and record all skills actually used in used_skills; do not list unused recommendations.
 - You must not create, modify, or install runtime skills in ~/.codex/skills/ or other configured runtime skill directories.
