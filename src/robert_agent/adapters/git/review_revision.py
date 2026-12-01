@@ -1,15 +1,49 @@
 """Git observations and local workspace operations for pre-publication review."""
 
+from functools import partial
 import re
 import subprocess
+import time
+
+from robert_agent.foundation.commands import ControlDeadlineExceeded, run_command
+
+_TRANSIENT_FETCH = re.compile(
+    r"connection (?:reset|refused|timed out)|i/o timeout|temporarily unavailable|"
+    r"TLS handshake timeout|unexpected EOF|remote end hung up unexpectedly|"
+    r"could not resolve host|returned error:\s*(?:429|50[0234])\b",
+    re.I,
+)
+
+
+def _run_git(command, path, runner, timeout):
+    result = runner(command, cwd=path, check=True, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, command, result.stdout, getattr(result, "stderr", None))
+    return result.stdout.strip()
+
+
+def _fetch_upstream(command, path, runner):
+    bounded_runner = partial(run_command, runner=runner)
+
+    for delay in (1, 2, None):
+        try:
+            return _run_git(command, path, bounded_runner, timeout=120)
+        except ControlDeadlineExceeded:
+            raise
+        except subprocess.CalledProcessError as exc:
+            if delay is None or not _TRANSIENT_FETCH.search(str(exc.stderr or "")):
+                raise
+        except subprocess.TimeoutExpired:
+            if delay is None:
+                raise
+        time.sleep(delay)
 
 
 def git(path, *args, runner=subprocess.run):
     command = ["git", *args]
-    result = runner(command, cwd=path, check=True, capture_output=True, text=True, timeout=60)
-    if result.returncode:
-        raise subprocess.CalledProcessError(result.returncode, command)
-    return result.stdout.strip()
+    if args[:2] == ("fetch", "upstream"):
+        return _fetch_upstream(command, path, runner)
+    return _run_git(command, path, runner, timeout=60)
 
 
 def remote_branch_sha(path, remote, branch, *, runner=subprocess.run):

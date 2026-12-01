@@ -186,7 +186,7 @@ class TapdNewPullRequestTests(TapdPullRequestCase):
         self.assertIn(f"origin_workstream_id: {public_ref}", marker)
         self.assertNotIn("tapd", marker)
 
-    def test_final_audit_rejects_tapd_identifiers_in_the_normalized_pr(self):
+    def test_final_audit_rejects_tapd_links_in_the_normalized_pr(self):
         self.request_fix(pr_body=f"See https://tapd.example/100/prong/stories/view/{STORY}")
         self.cycle()
         self.assertEqual(
@@ -194,8 +194,18 @@ class TapdNewPullRequestTests(TapdPullRequestCase):
             {("policy_violation", "not_published")},
         )
 
-    def test_final_audit_rejects_tapd_identifiers_in_commits_without_echoing_them(self):
-        self.request_fix(commit_message=f"Fix timeout for ticket {STORY}")
+    def test_final_audit_accepts_standalone_tapd_ticket_numbers(self):
+        self.request_fix(pr_body=f"Fix TAPD: #{STORY}", commit_message=f"Fix timeout for ticket {STORY}")
+        self.cycle()
+        self.assertEqual(
+            self.query(
+                "SELECT DISTINCT audit_status FROM github_actions WHERE action_type IN ('push_existing_pr', 'open_pr')"
+            ),
+            [("accepted",)],
+        )
+
+    def test_final_audit_rejects_tapd_links_in_commits_without_echoing_them(self):
+        self.request_fix(commit_message=f"Fix timeout for https://tapd.example/100/prong/stories/view/{STORY}")
         self.cycle()
         self.assertEqual(
             set(self.query("SELECT audit_status, publish_status FROM github_actions")),

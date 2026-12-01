@@ -340,6 +340,10 @@ class ReviewFilesTests(unittest.TestCase):
         report = review_files.render_neutral_report(manifest, merged)
         for text in ("分歧待核查", "[HIGH]", "[LOW]", "guard exists", "validation at caller", "src/out_of_scope.py"):
             self.assertIn(text, report)
+        self.assertIn("已审查", report)
+        self.assertIn("未审查", report)
+        self.assertIn("<details>", report)
+        self.assertNotIn('"reviewed_paths":', report)
 
     def test_deterministic_report_checks_result_digest_and_judgment_field(self):
         manifest = {**self.manifest, "review_report_mode": "deterministic_v1"}

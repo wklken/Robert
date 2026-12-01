@@ -10,6 +10,7 @@ import yaml
 from robert_agent.adapters.git.review_revision import git
 from robert_agent.delivery.application.review_publication import Publication, TransientPublicationError
 from robert_agent.persistence.rounds import pre_pr_review as store
+from robert_agent.workflows.pre_pr_review.coordinator import Coordinator
 from robert_agent.workflows.pre_pr_review.deployment_validation import DeploymentValidationBlocked
 from tests.support import database
 from tests.support.pre_pr_publication import PrePRPublicationFixture
@@ -88,6 +89,35 @@ class DeploymentValidationTests(PrePRPublicationFixture):
             entry = store.session(conn, task_id=driver.task_id)
         self.assertEqual(entry["status"], "attention")
         self.assertFalse(entry["proof"])
+
+    def test_resume_after_opt_out_finishes_the_existing_draft_without_redeploying(self):
+        driver, remote = self.start_validation(status="blocked")
+        with self.assertRaisesRegex(DeploymentValidationBlocked, "deployment blocked"):
+            driver.run()
+        initial_report = remote.comments[0]["body"]
+        with store.connect(self.db) as conn:
+            entry = store.session(conn, task_id=driver.task_id)
+            store.rebind_for_retry(conn, entry, driver.task_id, driver.attempt_id, deployment_validation_disabled=True)
+
+        resumed = Coordinator(
+            self.db,
+            driver.task_id,
+            driver.attempt_id,
+            launcher=driver.launcher,
+            poll_seconds=0.01,
+            config_path=self.config_path,
+        )
+        resumed.publication_runner = remote
+        self.assertTrue(resumed.run()["ok"])
+        self.assertEqual(remote.events.count("open"), 1)
+        self.assertEqual(remote.events.count("report"), 1)
+        self.assertEqual(remote.comments[0]["body"], initial_report)
+        self.assertEqual(len(self.checked), 1)
+        self.assertIn("已关闭本机 Minikube 门禁", remote.comments[-1]["body"])
+        with store.connect(self.db) as conn:
+            entry = store.session(conn, task_id=driver.task_id)
+        self.assertNotIn("deployment_validation", entry["proof"])
+        self.assertTrue(store.matches_review_completion(entry, entry["proof"]))
 
     def test_runtime_code_cannot_skip(self):
         self.assert_draft_blocked("skipped", "only Markdown")

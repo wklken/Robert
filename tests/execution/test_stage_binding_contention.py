@@ -120,6 +120,32 @@ class StageBindingContentionTests(ReviewCoordinatorFixture):
             saved = next(r for r in store.runs(conn, driver.round_id) if r["run_id"] == run["run_id"])
         self.assertNotIn("process_exited", saved["dispatch"])
 
+    def test_transient_busy_completion_checkpoint_retries_and_preserves_result(self):
+        driver, run, process, launched = self.running_stage()
+        process.stdin.write("finish\n")
+        process.stdin.flush()
+        process.wait(timeout=5)
+        update = store.update_run
+        completion_writes = []
+
+        def update_run(conn, run_id, **fields):
+            if "dispatch_json" in fields and not completion_writes:
+                completion_writes.append(run_id)
+                raise sqlite3.OperationalError("database is locked")
+            return update(conn, run_id, **fields)
+
+        with (
+            patch.object(driver, "bind_native_session"),
+            patch.object(store, "update_run", side_effect=update_run),
+        ):
+            driver._wait(run, {**launched, "process_exited": True, "returncode": 0}, 60)
+
+        self.assertEqual(completion_writes, [run["run_id"]])
+        with database.connect(self.db) as conn:
+            saved = next(record for record in store.runs(conn, driver.round_id) if record["run_id"] == run["run_id"])
+        self.assertTrue(saved["dispatch"]["process_exited"])
+        self.assertIn("result_checkpoint", saved["dispatch"])
+
     def test_busy_completion_checkpoint_still_blocks_result_and_slot_release(self):
         driver, run, process, launched = self.running_stage()
         process.stdin.write("finish\n")
@@ -127,11 +153,14 @@ class StageBindingContentionTests(ReviewCoordinatorFixture):
         process.wait(timeout=5)
         with (
             patch.object(driver, "bind_native_session"),
-            patch.object(store, "update_run", side_effect=sqlite3.OperationalError("database is locked")),
+            patch.object(store, "update_run", side_effect=sqlite3.OperationalError("database is locked")) as update,
+            patch.object(driver.stopping, "wait", return_value=False) as wait,
             patch.object(driver, "release_slot") as release,
             patch.object(driver, "checkpoint_result") as checkpoint,
         ):
             with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
                 driver._wait(run, launched, 60)
+        self.assertEqual(update.call_count, 4)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [0.1, 0.2, 0.4])
         release.assert_not_called()
         checkpoint.assert_not_called()

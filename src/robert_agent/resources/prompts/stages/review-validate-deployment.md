@@ -10,7 +10,12 @@ Use task-owned test data and temporary changes. Keep private inputs, logs, trace
 
 ## Work
 
-Check the clean worktree HEAD and compare the change with the pinned review base using `git diff ${merge_base_sha} ${head_sha}`. Select the affected components and target assertion from the original request and the code. Run preflight, build from the pinned commit with a unique image tag, and verify the actual running candidate image IDs. Hold the skill's shared lock across deployment, assertions and restoration. Check the changed behavior through the normal API, Ingress, browser or publication path. Confirm restoration and task-data cleanup before exiting.
+Check the clean worktree HEAD and compare the change with the pinned review base using `git diff ${merge_base_sha} ${head_sha}`. Select the affected components, required runtime dependencies and target assertions from the original request and the code.
+
+1. Run the skill's preflight and check the dependencies needed for the selected assertions before a candidate rollout. For a real IAM V4 path, verify the intended gateway, route and fixture with a read-only probe or inventory. If a required fixture is missing, report the dependency and observed evidence as an environment blocker before changing workloads or test data.
+2. Build from the pinned commit with a unique image tag outside the shared lock. Use the skill's bounded lock wait. If lock acquisition or a baseline health probe times out before mutation, retry the affected check once within the remaining budget. Recheck readiness, baseline health and relevant dependencies under the lock before changing workloads. A still-busy lock or unhealthy baseline is an environment blocker.
+3. For Dashboard database checks, inspect the candidate migration plan read-only and identify the tables, columns and constraints used by the selected behavior. A pending migration outside that dependency path may be recorded as an environment limitation when the required schema is verified. If the required schema is missing or compatibility is uncertain, stop before behavior tests and record the exact migration and dependency. Apply no unrelated shared migrations.
+4. Hold the skill's shared lock across deployment, assertions and restoration. Verify the actual running candidate image IDs and check the changed behavior through the normal API, Ingress, browser or publication path. Confirm restoration and task-data cleanup before exiting.
 
 The controller classified the diff as Markdown documentation only: ${docs_only}. Use skipped only for that case and explain why the runtime is unaffected.
 

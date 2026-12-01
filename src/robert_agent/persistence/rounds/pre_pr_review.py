@@ -249,9 +249,15 @@ def bind_implementer(conn, round_id, worker):
     return request["plan"]
 
 
-def rebind_for_retry(conn, previous, task_id, attempt_id):
+def rebind_for_retry(conn, previous, task_id, attempt_id, *, deployment_validation_disabled=False):
     request = {**previous["request"], "retried_from_task": previous["task_id"], "retry_attempt_id": attempt_id}
     request.pop("legacy_review_binding", None)
+    if deployment_validation_disabled:
+        request["plan"] = dict(request["plan"])
+        request["withdrawn_deployment_validation"] = {
+            "settings": request["plan"].pop("deployment_validation"),
+            "attempt_id": attempt_id,
+        }
     update(
         conn,
         previous["round_id"],
@@ -431,6 +437,12 @@ def reserve_slot(conn, run_id):
                 .values(status=ModelRunStatus.STARTING.value, slot_reserved=1, started_at=now(), updated_at=now()),
             )
         )
+    if run and run[0] == "validate_deployment":
+        # All deployment workers use the same Minikube environment. This runs
+        # under the launch transaction, before consuming a model slot.
+        occupied = select(RUN.c.run_id).where(RUN.c.stage == run[0], RUN.c.slot_reserved == 1).limit(1)
+        if records.first(statements.read(conn, occupied)):
+            return False
     return pool.reserve(conn, RUN.name, run_id, now())
 
 

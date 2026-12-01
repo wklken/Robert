@@ -409,8 +409,17 @@ def bind_pre_pr_review(
     conn, repo, event, related_events, plan, task_id, attempt_id, prompt_path, worktree_result, *, previous_review=None
 ):
     review_plan = plan
+    deployment_validation_disabled = False
     if previous_review:
         review_plan = previous_review["request"]["plan"]
+        deployment_validation_disabled = (
+            plan is not None
+            and "deployment_validation" in review_plan
+            and "deployment_validation" not in plan
+            and not previous_review["request"].get("review_publication", {}).get("final_intent")
+        )
+        if deployment_validation_disabled:
+            review_plan = {key: value for key, value in review_plan.items() if key != "deployment_validation"}
     if review_plan and not pre_pr_review.session(conn, task_id=task_id):
         request = {
             "plan": review_plan,
@@ -441,7 +450,13 @@ def bind_pre_pr_review(
             and all(request[key] == previous.get(key) for key in ("repo", "branch"))
             and (request["input_sha256"] == previous.get("input_sha256") or reply_continuation)
         ):
-            pre_pr_review.rebind_for_retry(conn, previous_review, task_id, attempt_id)
+            pre_pr_review.rebind_for_retry(
+                conn,
+                previous_review,
+                task_id,
+                attempt_id,
+                deployment_validation_disabled=deployment_validation_disabled,
+            )
             if previous.get("implementation_question") and reply_continuation:
                 updated = pre_pr_review.session(conn, task_id=task_id)["request"]
                 updated.update({key: request[key] for key in ("prompt_path", "prompt_sha256", "event", "input_sha256")})
