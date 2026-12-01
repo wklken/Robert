@@ -121,8 +121,10 @@ accepts its late results. Unknown process identity or a saved result requiring
 reconciliation keeps cleanup pending; a successor task remains unchanged.
 Results submitted before the Episode closed retain their original payload and
 audit history. Terminal reconciliation records the ended authority and retires
-unstarted actions; unknown publication effects and missing action receipts must
-be reconciled before the old task is released.
+unstarted actions. When an accepted publication belongs to the ended Episode
+and reconciliation confirms the remote effect is absent, the controller
+records that evidence and retires the action. Unknown effects and missing action
+receipts still require reconciliation before the old task is released.
 An explicit operator retrigger of an ended repair verifies the current managed
 PR and pins its latest head/base in an audited recovery request. It creates a
 new human-request task; the old Episode and original GitHub event stay closed

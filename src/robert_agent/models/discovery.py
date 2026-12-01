@@ -35,6 +35,13 @@ class GitHubScanBatch(Base):
     __table_args__ = (Index("idx_github_scan_batches_pending", "repo_id", "completed_at", "retry_at"),)
 
 
+class GitHubScanSchedule(Base):
+    __tablename__ = "github_scan_schedule"
+
+    scan_mode: Mapped[str] = mapped_column(Text, primary_key=True)
+    next_offset: Mapped[int] = mapped_column(Integer)
+
+
 class GitHubControlChild(Base):
     __tablename__ = "github_control_children"
 

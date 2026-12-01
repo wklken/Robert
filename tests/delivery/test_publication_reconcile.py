@@ -1,14 +1,17 @@
 from unittest import mock
 import json
 import sqlite3
+import subprocess
+import sys
 import unittest
 from contextlib import closing
 from pathlib import Path
 
 from robert_agent.delivery import values as publication_values
 from robert_agent.delivery.application import reconcile as publication_reconcile
-from robert_agent.delivery.application import publish
+from robert_agent.delivery.application import publish, result_audit
 from robert_agent.execution import retry as retry_policy
+from robert_agent.persistence import database
 from robert_agent.persistence import execution_control as execution_store
 from tests.support.publication_reconcile import Completed, PublicationReconcileFixture
 
@@ -929,6 +932,12 @@ class PublicationReconcileTests(PublicationReconcileFixture):
         self.assertEqual(state["push_count"], 2)
 
     def test_existing_pr_push_absence_retries_once_then_backfills(self):
+        self.exercise_existing_pr_push_absence(ended_episode=False)
+
+    def test_confirmed_absence_retires_action_when_episode_ends_before_task(self):
+        self.exercise_existing_pr_push_absence(ended_episode=True)
+
+    def exercise_existing_pr_push_absence(self, *, ended_episode):
         source_sha = "a" * 40
         original_sha = "b" * 40
         worktree = Path(self.tmp.name) / "worktree"
@@ -963,6 +972,8 @@ class PublicationReconcileTests(PublicationReconcileFixture):
                 "UPDATE github_actions SET action_type = 'push_existing_pr', target_url = 'https://github.com/x/y/pull/4', metadata_json = ? WHERE action_id = 'action-1'",
                 (json.dumps({"worktree_path": str(worktree), "branch": "feature", "remote": "origin"}),),
             )
+            if ended_episode:
+                execution_store.ensure_subject(conn, "remediation_episode", "episode-1", "pr_remediation", "now")
         calls = []
         phase = {"run": 0}
 
@@ -998,13 +1009,45 @@ class PublicationReconcileTests(PublicationReconcileFixture):
             due = json.loads(
                 retry_conn.execute("SELECT metadata_json FROM github_actions WHERE action_id='action-1'").fetchone()[0]
             )["publish"]["next_retry_at"]
-        retry_clock = mock.patch.object(publication_values, "now", return_value=due)
-        retry_clock.start()
-        self.addCleanup(retry_clock.stop)
-        second = publish.publish_ready_actions(self.db_path, run_command=runner)
+        if ended_episode:
+            with subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True) as worker:
+                self.assertEqual(worker.wait(timeout=5), 0)
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                conn.execute("UPDATE tasks SET lifecycle='running' WHERE task_id='task-1'")
+                conn.execute("UPDATE workstreams SET active_task_id='task-1' WHERE workstream_id='ws-1'")
+                conn.execute(
+                    "UPDATE attempts SET metadata_json=? WHERE attempt_id='attempt-1'",
+                    (json.dumps({"dispatch": {"pid": worker.pid, "process_exited": True}, "process_stopped_at": due}),),
+                )
+                conn.execute(
+                    "INSERT INTO route_decisions(route_decision_id,task_id,route_id,confidence,"
+                    "allowed_github_actions_json,expected_output,created_at) "
+                    "VALUES('route','task-1','update-existing-pr','high','[]','update_existing_pr',?)",
+                    (due,),
+                )
+                conn.execute("UPDATE pr_remediation_episodes SET status='superseded' WHERE episode_id='episode-1'")
+                execution_store.close_binding(conn, "remediation_episode", "episode-1", due)
+        second = self.publish_at(due, runner)
         self.assertFalse(first["ok"])
         self.assertTrue(second["ok"], second)
-        self.assertEqual(phase["run"], 2)
+        self.assertEqual(phase["run"], 1 if ended_episode else 2)
+        if ended_episode:
+            self.assertEqual(second["skipped_count"], 1)
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                status, evidence = conn.execute(
+                    "SELECT status, remote_evidence_json FROM publication_intents WHERE action_id='action-1'"
+                ).fetchone()
+                self.assertEqual(status, "confirmed_absent")
+                self.assertEqual(json.loads(evidence)["remote_sha"], original_sha)
+                self.assertEqual(conn.execute("SELECT publish_status FROM github_actions").fetchone()[0], "skipped")
+            with closing(database.connect(self.db_path)) as conn:
+                cleaned = result_audit.audit_completed_results(
+                    conn, "repo-1", self.db_path.parent, self.db_path, {}, "run", due, False, [], {"remaining": 1}
+                )
+                self.assertEqual(cleaned, 1)
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                self.assertEqual(conn.execute("SELECT lifecycle FROM tasks").fetchone()[0], "failed")
+                self.assertIsNone(conn.execute("SELECT active_task_id FROM workstreams").fetchone()[0])
 
     def test_stale_non_active_binding_blocks_confirmed_absence_retry(self):
         source_sha = "a" * 40

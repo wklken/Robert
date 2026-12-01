@@ -611,6 +611,11 @@ CREATE TABLE IF NOT EXISTS github_scan_batches (
 CREATE INDEX IF NOT EXISTS idx_github_scan_batches_pending
 ON github_scan_batches(repo_id,completed_at,retry_at);
 
+CREATE TABLE IF NOT EXISTS github_scan_schedule (
+  scan_mode TEXT NOT NULL PRIMARY KEY,
+  next_offset INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS github_control_children (
   child_id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,

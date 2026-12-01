@@ -563,7 +563,8 @@ class StageCoordinator:
                         process = dispatch.tracked_process(launched.get("pid"))
                         if process is not None:
                             self.processes[launched["pid"]] = process
-                        with store.connect(self.db_path) as conn:
+
+                        def register_launch(conn):
                             if launched.get("pid") or launched.get("process_exited"):
                                 start_call(
                                     conn,
@@ -582,8 +583,9 @@ class StageCoordinator:
                                 else ModelRunStatus.FAILED.value,
                                 dispatch_json=json.dumps(launched),
                             )
-                            fresh = next(r for r in store.runs(conn, self.round_id) if r["run_id"] == run["run_id"])
-                        run.update(fresh)
+                            return next(r for r in store.runs(conn, self.round_id) if r["run_id"] == run["run_id"])
+
+                        run.update(self._write_stage_state(register_launch))
                         return launched
             self.stopping.wait(self.poll_seconds)
 
