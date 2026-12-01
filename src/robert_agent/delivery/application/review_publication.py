@@ -32,6 +32,10 @@ class TransientPublicationError(RuntimeError):
     """A remote command failed with a retryable transport or service error."""
 
 
+class PublicationBaseChanged(StageStopped):
+    """A fresh base observation requires the coordinator to refresh its proof."""
+
+
 def enabled(plan):
     return plan.get("review_publication") == ReviewPublicationMode.PR_FIRST_V1
 
@@ -113,7 +117,9 @@ class Publication:
         return entry
 
     def _update(self, **changes):
-        updated = {**(self.current or {}), **changes}
+        self._save({**(self.current or {}), **changes})
+
+    def _save(self, updated):
         self.check_active()
         with store.connect(self.db_path) as conn:
             transactions.begin(conn, immediate=True)
@@ -121,12 +127,30 @@ class Publication:
             request = entry["request"]
             if request.get("review_publication") != self.current:
                 raise StageStopped("review publication checkpoint changed")
+            if updated is None:
+                request.pop("review_publication")
+            else:
+                request = store.review_publication_request(request, updated)
             store.update(
                 conn,
                 self.round_id,
-                request_json=json.dumps(store.review_publication_request(request, updated), sort_keys=True),
+                request_json=json.dumps(request, sort_keys=True),
             )
         self.current = updated
+
+    def discard_unstarted(self, manifest):
+        """Retire a legacy reservation whose invalid base prevented every remote write."""
+        with self._locked():
+            if self.current is None:
+                return
+            if (
+                self.current.get("snapshot_id") != manifest["snapshot_id"]
+                or self.current.get("candidate_sha") != manifest["head_sha"]
+                or self.current.get("base_sha") != manifest["base_sha"]
+                or any(self.current.get(key) for key in ("attempts", "initial_push", "pr"))
+            ):
+                raise StageStopped("cannot replace a review publication reservation after a possible remote effect")
+            self._save(None)
 
     @contextmanager
     def _locked(self):
@@ -209,8 +233,14 @@ class Publication:
         return fields[0]
 
     def _check_base(self, scope, proof):
-        if proof is not None and not reviewed_pr.base_is_current({**scope, "pre_pr_review": proof}, self._run):
-            raise StageStopped("review publication base changed")
+        if proof is None:
+            return
+        current = reviewed_pr.observe_base(scope, self._run)
+        if current is not None and reviewed_pr.base_matches({**scope, "pre_pr_review": proof}, current, self._run):
+            return
+        if current is not None and current != proof["base_sha"]:
+            raise PublicationBaseChanged("review publication base changed")
+        raise StageStopped("review publication base changed")
 
     def _authorize_comment(self, stage):
         scope, settings, ticket = self._authorize(expected=self.current["authority"])
@@ -327,6 +357,7 @@ class Publication:
         with self._locked():
             if self.current is None or not self.current.get("pr"):
                 scope = self._validate(normalized, head, base_sha, expected=(self.current or {}).get("authority"))
+                git(scope["worktree_path"], "merge-base", "--is-ancestor", base_sha, head, runner=self._run)
             else:
                 scope, _, _ = self._authorize(expected=self.current["authority"])
             if self.current is None:
@@ -366,7 +397,8 @@ class Publication:
                     scope, existing["number"], expected_heads=(head, finished.get("head_sha")), require_marker=False
                 )
                 return existing
-            git(scope["worktree_path"], "merge-base", "--is-ancestor", base_sha, head, runner=self._run)
+            if base_refresh and self.current.get("initial_base_refresh") != base_refresh:
+                self._update(initial_base_refresh=base_refresh)
             base_proof = {"base_sha": base_sha, "head_sha": head}
             if refresh := self.current.get("initial_base_refresh"):
                 base_proof.update(

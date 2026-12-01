@@ -88,19 +88,23 @@ class EarlyReviewPublicationTests(PrePRPublicationFixture):
         self.assertEqual(remote.pr["body"], "Maintainer update")
         self.assertEqual(remote.events, ["push", "open", "review", "report", "completion"])
 
-    def test_changed_remote_base_stops_completion_even_when_no_push_is_needed(self):
+    def test_conflicting_remote_base_stops_completion_even_when_no_push_is_needed(self):
         driver, remote = self.setup_publication()
         completed = remote.completed
 
         def advance_base(args, value, *, effect=None):
             result = completed(args, value, effect=effect)
             if effect == "report":
-                remote.base = "f" * 40
+                upstream = self.git_fixture.upstream
+                git(upstream, "checkout", "main")
+                (upstream / "source.py").write_text("value = 42\n")
+                git(upstream, "commit", "-am", "change the same source line")
+                remote.base = git(upstream, "rev-parse", "HEAD")
             return result
 
         remote.completed = advance_base
 
-        with self.assertRaisesRegex(StageStopped, "review publication base changed"):
+        with self.assertRaisesRegex(StageStopped, "base or original context changed after single-round review started"):
             driver.run()
         self.assertEqual(remote.events, ["push", "open", "review", "report"])
 

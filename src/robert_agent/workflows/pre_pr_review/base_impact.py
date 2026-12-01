@@ -7,12 +7,31 @@ import subprocess
 from robert_agent.adapters.git.review_revision import clean_head, git
 from robert_agent.adapters.git.merge_preflight import MergePreflightError, check_merge_environment
 from robert_agent.adapters.git.workspace import check_worktree_reuse
-from robert_agent.delivery.base_revisions import compatibility_refresh
+from robert_agent.delivery.base_revisions import verify_refresh
 from robert_agent.execution import retry
 from robert_agent.execution.stages import StageStopped, attempt_is_active
 from robert_agent.persistence import transactions
 from robert_agent.persistence.rounds import pre_pr_review as store
 from robert_agent.workflows.review import workspace
+
+
+def resolved_conflict_tree(path, candidate, base, resolved):
+    """Accept only changes to paths Git reported as conflicted."""
+    try:
+        git(path, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", candidate, base)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1 or not exc.stdout or not exc.stdout.endswith("\0"):
+            raise
+        automatic_tree, *conflicts = exc.stdout.rstrip("\0").split("\0")
+        if not conflicts:
+            raise
+    else:
+        raise StageStopped("could not confirm the operator-resolved base conflict")
+    changed = git(path, "diff", "--name-only", "--no-renames", "-z", automatic_tree, resolved, "--")
+    if not changed or not set(changed.rstrip("\0").split("\0")).issubset(conflicts):
+        raise StageStopped("resolved base merge changes paths outside the Git conflicts")
+    git(path, "diff", "--check", base, resolved, "--")
+    return git(path, "rev-parse", resolved + "^{tree}")
 
 
 def reconcile_operator_merge(driver, candidate, current_base):
@@ -166,11 +185,12 @@ def verify_saved(driver, saved):
         raise StageStopped("base compatibility scope changed")
     if not saved.get("base_sha") or not saved.get("final_sha"):
         raise StageStopped("base compatibility certificate is incomplete")
-    actual = compatibility_refresh(
+    actual = verify_refresh(
         driver.repo["repo_root"],
         saved["reviewed_base_sha"],
         saved["base_sha"],
         saved["final_sha"],
+        certificate=saved,
         round_id=driver.round_id,
         snapshot_id=saved["snapshot_id"],
         candidate=saved["candidate_sha"],
