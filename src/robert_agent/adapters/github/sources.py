@@ -3,6 +3,30 @@
 from robert_agent.adapters.github import client as github_client
 
 
+def read_pr_signals(repo_full_name, numbers, runner):
+    """Read lightweight PR change signals together, without treating them as safety evidence."""
+    owner, name = repo_full_name.split("/", 1)
+    identifiers = sorted(set(numbers))
+    signals = {}
+    for start in range(0, len(identifiers), 40):
+        chunk = identifiers[start : start + 40]
+        fields = "state updatedAt headRefOid baseRefName baseRef { target { oid } }"
+        selections = " ".join(f"pr{number}: pullRequest(number: {number}) {{ {fields} }}" for number in chunk)
+        query = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{selections}}}}}"
+        payload = github_client.try_read_json(
+            ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"],
+            runner=runner,
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        repository = data.get("repository") if isinstance(data, dict) else None
+        if isinstance(repository, dict):
+            for number in chunk:
+                signal = repository.get(f"pr{number}")
+                if isinstance(signal, dict) and all(signal.get(key) for key in ("state", "updatedAt", "headRefOid")):
+                    signals[number] = signal
+    return signals
+
+
 def read_source_state(repo_full_name, source_type, number, runner, *, require_explicit_state=False):
     issue_payload = github_client.try_read_json(
         ["gh", "api", f"repos/{repo_full_name}/issues/{number}"],

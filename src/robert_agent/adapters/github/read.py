@@ -127,6 +127,29 @@ class GitHubReadSession:
     def metrics(self):
         return copy.deepcopy(self._stats)
 
+    def pr_poll_checkpoints(self, repo, numbers):
+        now = self.now()
+        checkpoints = {}
+        with closing(self._connect()) as conn:
+            for number in numbers:
+                key = f"pr-poll:{repo}:{number}"
+                row = db_records.first(db_read_github_read_cache.find_for_get(conn, self.scope, key))
+                if row and row[2] > now:
+                    checkpoints[number] = json.loads(row[1])
+        return checkpoints
+
+    def save_pr_poll_checkpoints(self, repo, checkpoints):
+        if not checkpoints:
+            return
+        now = self.now()
+        with closing(self._connect()) as conn, conn:
+            for number, checkpoint in checkpoints.items():
+                key = f"pr-poll:{repo}:{number}"
+                db_write_github_read_cache.insert_for_put(
+                    conn, self.scope, key, "", json.dumps(checkpoint), now + 86400
+                )
+            db_write_github_read_cache.delete_for_put(conn, now)
+
     def search(self, args, *, notification_hints=()):
         key = "search:" + _digest(args)
         version = _digest(notification_hints)
