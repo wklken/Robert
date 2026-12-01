@@ -61,7 +61,7 @@ repos:
 ```
 
 - `ready_for_review` 将 Robert 创建的草稿转成可评审 PR。GitHub 写入沿用已配置的发布账号。
-- `tapd.project` 使用已启用的 `tapd.projects` 中的 host 和 workspace ID，且项目标签规则须映射到当前仓库。可分别为 `story` 和 `bug` 配置允许的来源状态和目标状态。状态值使用该项目的工作流 ID。Robert 只更新本轮绑定的原单，并在单据已关闭、标签映射改变或当前状态不在允许范围内时跳过。TAPD CLI 不提供条件写，写入前复读状态仍有并发窗口。
+- `tapd.project` 使用已启用的 `tapd.projects` 中的 host 和 workspace ID，且项目标签规则须映射到当前仓库。可分别为 `story` 和 `bug` 配置允许的来源状态和目标状态。状态值使用该项目的工作流 ID。Robert 只更新本轮绑定的原单，并在单据已关闭、标签映射改变、复读时发现工作流类型改变，或当前状态不在允许范围内时跳过。TAPD CLI 不提供条件写，写入前复读仍有并发窗口。
 - 同时配置时，Robert 先确认 PR 已转入评审，再更新 TAPD。两步各自读回并保存回执。TAPD 暂时失败时沿用发布重试，已确认的 GitHub 动作会被复用。运行 `robert task show <task-id> --output json`，在 `pre_pr_review.pr_delivery.post_review` 查看已确认或跳过的动作。
 - 配置随新轮次登记。执行前还会核对当前配置，撤除或变更的动作会跳过。存量轮次继续沿用其登记计划。
 

@@ -3,9 +3,12 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tests.support import PACKAGE_ROOT  # noqa: F401
 from robert_agent.adapters.processes import identity as worker_identity
@@ -57,24 +60,29 @@ class BrokerProcessTests(unittest.TestCase):
         profile = supervision_repair_worker.launch_profile(
             fixture.config, fixture.task, fixture.attempt, fixture.config["workers"][0]
         )
-        launched = dispatch.dispatch_worker(
-            fixture.task,
-            fixture.attempt,
-            prompt,
-            worktree_path=fixture.tree,
-            worker_agent_config=profile,
-            dry_run=False,
-            startup_probe_seconds=0,
-        )
-        process = dispatch.tracked_process(launched.get("pid"))
-        if process is not None:
-            self.addCleanup(dispatch.reap_finished_process, process.pid)
+
+        def launch_short_lived_broker(command, **kwargs):
+            process = subprocess.Popen(command, **kwargs)
             self.addCleanup(stop_fixture, process)
-            returncode = process.wait(timeout=9)
-        else:
-            returncode = launched.get("returncode")
+            process.wait(timeout=9)
+            return process
+
+        # This fixture exercises the command and its import isolation. Make
+        # the short-lived broker's exit observable before the identity probe.
+        spawner = SimpleNamespace(Popen=launch_short_lived_broker, TimeoutExpired=subprocess.TimeoutExpired)
+        with patch.object(dispatch, "subprocess", spawner):
+            launched = dispatch.dispatch_worker(
+                fixture.task,
+                fixture.attempt,
+                prompt,
+                worktree_path=fixture.tree,
+                worker_agent_config=profile,
+                dry_run=False,
+                startup_probe_seconds=0,
+            )
         self.assertFalse(marker.exists(), launched)
-        self.assertEqual(returncode, 1, launched)
+        self.assertTrue(launched.get("process_exited"), launched)
+        self.assertEqual(launched.get("returncode"), 1, launched)
         stderr = Path(launched["stderr_path"]).read_text()
         self.assertNotIn("No module named robert_agent.workflows.maintenance.worker", stderr)
 
