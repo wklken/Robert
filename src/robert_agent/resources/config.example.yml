@@ -118,6 +118,9 @@ routes:
 #   enabled: true
 #   check_mode: observed
 #   workflow_path_allowlist: [.github/workflows/backend.yml, dynamic/github-code-scanning/codeql]
+# To opt in to post-review PR and TAPD status updates, configure
+# routes.new-pr.pre_pr_review.post_review on a repository.
+# See docs/features/pre-pr-review.md for the TAPD project and status rules.
 repos: []
 
 # Optional operator chat; disabled unless explicitly configured.

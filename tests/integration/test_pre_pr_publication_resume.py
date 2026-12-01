@@ -437,11 +437,13 @@ class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
 
     def test_related_base_refresh_validates_new_head_before_publishing(self):
         driver, remote = self.setup_publication()
+        old_diff_check = ["git", "diff", "--check", "HEAD^", "HEAD"]
+        self.verification.append({**self.verification[0], "command": old_diff_check})
         driver.prepare()
         original_head = driver.manifest["head_sha"]
         upstream = self.git_fixture.upstream
         git(upstream, "checkout", "main")
-        (upstream / "consumer.py").write_text("from source import value\nchanges_contract = True\n")
+        (upstream / "consumer.py").write_text("from source import value\nchanges_contract = True \n")
         git(upstream, "add", "consumer.py")
         git(upstream, "commit", "-m", "change related source")
         remote.base = git(upstream, "rev-parse", "HEAD")
@@ -453,9 +455,24 @@ class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
                 self.assertEqual(remote.events, [])
                 head = git(kwargs["worktree_path"], "rev-parse", "HEAD")
                 self.assertNotEqual(head, original_head)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    git(kwargs["worktree_path"], *old_diff_check[1:])
+                prompt = Path(kwargs["prompt_path"]).read_text()
+                required = json.loads(
+                    next(
+                        line.removeprefix("required_commands: ")
+                        for line in prompt.splitlines()
+                        if line.startswith("required_commands: ")
+                    )
+                )
+                self.assertEqual(
+                    required, [self.verification[0]["command"], ["git", "diff", "--check", remote.base, head]]
+                )
+                git(kwargs["worktree_path"], *required[1][1:])
+                evidence = [self.verification[0], {**self.verification[1], "command": required[1]}]
                 self.launches["validate_candidate"] += 1
                 (Path(kwargs["log_dir"]) / "candidate-verification.json").write_text(
-                    json.dumps({"head_sha": head, "base_sha": remote.base, "verification": self.verification})
+                    json.dumps({"head_sha": head, "base_sha": remote.base, "verification": evidence})
                 )
                 return {"ok": True, "process_exited": True, "returncode": 0, "pid": 1073741824}
             return launch(**kwargs)

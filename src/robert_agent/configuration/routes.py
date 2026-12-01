@@ -110,8 +110,8 @@ def resolve_route_config(config, repo, route_policy):
 
 def _validate_pre_pr_review(route, workers):
     review = route["pre_pr_review"]
-    if not isinstance(review, dict) or set(review) - {"workers", "deployment_validation"}:
-        raise ValueError("pre_pr_review supports workers and deployment_validation")
+    if not isinstance(review, dict) or set(review) - {"workers", "deployment_validation", "post_review"}:
+        raise ValueError("pre_pr_review supports workers, deployment_validation and post_review")
     names = review.get("workers")
     if (
         not isinstance(names, list)
@@ -137,6 +137,8 @@ def _validate_pre_pr_review(route, workers):
         ):
             raise ValueError("pre_pr_review.deployment_validation.skill_path must be an absolute SKILL.md path")
         normalized["deployment_validation"] = {"worker": name, "skill_path": skill_path}
+    if "post_review" in review:
+        normalized["post_review"] = review["post_review"]
     route["pre_pr_review"] = normalized
 
 

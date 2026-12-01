@@ -1,8 +1,9 @@
 """Normalize structurally validated TAPD settings without external I/O."""
 
+import re
 import unicodedata
 
-from robert_agent.foundation.tapd_identity import canonical_host, comment_name, numeric_id_is_valid
+from robert_agent.foundation.tapd_identity import canonical_host, comment_name, numeric_id_is_valid, project_key
 from robert_agent.foundation.timestamps import utc_timestamp
 
 
@@ -58,3 +59,26 @@ def normalize(raw, *, repositories):
         "mention_name": comment_name(raw["mention_name"], "tapd.mention_name"),
         "projects": projects,
     }
+
+
+def validate_review_transition(settings, repo):
+    """Check that post-review writes target a TAPD project mapped to this repository."""
+    transition = repo.get("routes", {}).get("new-pr", {}).get("pre_pr_review", {}).get("post_review", {}).get("tapd")
+    if not transition:
+        return
+    field = "pre_pr_review.post_review.tapd"
+    if not settings["enabled"]:
+        raise ValueError(f"{field} requires tapd.enabled")
+    if not any(
+        project_key(project["host"], project["workspace_id"]) == transition["project"]
+        and any(rule["repository"] == repo["full_name"] for rule in project["label_rules"])
+        for project in settings["projects"]
+    ):
+        raise ValueError(f"{field}.project must map the repository to a configured TAPD project")
+    for kind in ("story", "bug"):
+        if rule := transition.get(kind):
+            target, sources = rule["to_status"], rule["from_statuses"]
+            if target in sources or any(
+                not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", value) for value in [target, *sources]
+            ):
+                raise ValueError(f"{field}.{kind} requires distinct source and target TAPD status IDs")

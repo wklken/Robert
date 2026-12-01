@@ -1401,11 +1401,13 @@ class Coordinator(ReviewStages):
         self.phase(self.stage)
         manifest = self.manifest
         head, base = manifest["head_sha"], manifest["base_sha"]
-        required = candidate_required_commands(draft["verification"])
+        required, pinned_diff = candidate_required_commands(draft["verification"], base=base, head=head)
         snapshot_id = manifest["snapshot_id"]
         prompt_name = f"verify-candidate-{snapshot_id}.md"
         previous_prompt = Path(manifest["artifact_root"]) / prompt_name
-        if any(
+        if pinned_diff:
+            prompt_name = f"verify-candidate-pinned-diff-{snapshot_id}.md"
+        elif any(
             run["stage"] == self.stage
             and run["status"] == ModelRunStatus.FAILED
             and "unhashable type: 'list'" in (run["error"] or "")
