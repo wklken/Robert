@@ -1,13 +1,16 @@
 """A durable single-round policy delivers once with auditable unresolved findings."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from unittest.mock import patch
 
 from robert_agent.adapters.git.review_revision import git
+from robert_agent.context import prompts
 from robert_agent.delivery import queries
 from robert_agent.execution.stages import StageStopped
 from robert_agent.persistence.rounds import pre_pr_review as store
+from robert_agent.workflows.pre_pr_review import coordinator
 from robert_agent.workflows.pre_pr_review.coordinator import Coordinator
 from tests.support import database
 from tests.support.pre_pr_review import PrePRReviewFixture
@@ -71,6 +74,45 @@ class SingleRoundReviewTests(PrePRReviewFixture):
             self.assertNotIn("decision", entry["proof"])
         self.assertEqual(self.launches["address"], 1)
         self.assertEqual(self.launches["verify_final"], 0)
+
+    def test_upgrade_resumes_an_unregistered_prompt_from_before_skill_discovery(self):
+        driver = self.single()
+        self.with_finding = True
+        run_phase = driver.run_phase
+        old_profile = replace(prompts.STAGES["review.address_findings"], guidance=("receipt-summary",))
+        saved = []
+
+        def previous_render(request, **kwargs):
+            if request.stage == "review.address_findings":
+                request = replace(request, guidance=())
+            return prompts.render_prompt(request, **kwargs)
+
+        def interrupt_before_registration(stage, worker, prompt, validate, **kwargs):
+            if stage == "address_findings":
+                saved.append(prompt)
+                raise InterruptedError("stop before registering repair prompt")
+            return run_phase(stage, worker, prompt, validate, **kwargs)
+
+        with (
+            patch.dict(prompts.STAGES, {"review.address_findings": old_profile}),
+            patch.object(coordinator, "render_prompt", side_effect=previous_render),
+            patch.object(driver, "run_phase", side_effect=interrupt_before_registration),
+            self.assertRaisesRegex(InterruptedError, "stop before registering repair prompt"),
+        ):
+            driver.run()
+
+        previous_bytes = saved[0].read_bytes()
+        self.assertNotIn(b".agents/skills", previous_bytes)
+        with database.connect(self.db) as conn:
+            self.assertFalse(any(run["stage"] == "address_findings" for run in store.runs(conn, driver.round_id)))
+        saved[0].write_bytes(previous_bytes + b"unexpected change\n")
+        with self.assertRaisesRegex(ValueError, "registered phase prompt changed"):
+            driver.run()
+
+        saved[0].write_bytes(previous_bytes)
+        self.assertTrue(driver.run()["ok"])
+        self.assertEqual(saved[0].read_bytes(), previous_bytes)
+        self.assertEqual(self.launches["address"], 1)
 
     def test_required_check_failure_still_blocks_single_round_delivery(self):
         driver = self.single()
