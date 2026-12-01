@@ -16,6 +16,7 @@ from robert_agent.persistence.stores import attempts as db_write_attempts
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import json
 import os
@@ -89,6 +90,9 @@ class ModelRateLimited(RuntimeError):
 
 
 def _database_busy(error):
+    name = getattr(error, "sqlite_errorname", None)
+    if name:
+        return name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
     message = str(error)
     return message in {
         "database is locked",
@@ -340,6 +344,26 @@ class StageCoordinator:
                 self._next_heartbeat_at = now + 30
         finally:
             self._heartbeat_lock.release()
+
+    def _write_stage_state(self, write):
+        """Retry a SQLite-only checkpoint with a fresh writer and current ownership."""
+        for delay in (0.1, 0.2, 0.4, None):
+            try:
+                with self.store.connect(self.db_path) as conn:
+                    db_transactions.begin(conn, immediate=True)
+                    if not attempt_is_active(conn, self.task_id, self.attempt_id):
+                        raise StageStopped("review attempt is no longer current")
+                    return write(conn)
+            except db_errors.OperationalError as exc:
+                if delay is None or not _database_busy(exc):
+                    raise
+                if self.stopping.wait(delay):
+                    raise StageStopped("review coordinator is stopping") from exc
+
+    def _save_run_dispatch(self, run, recorded):
+        self._write_stage_state(
+            partial(self.store.update_run, run_id=run["run_id"], dispatch_json=json.dumps(recorded))
+        )
 
     def phase(self, status):
         store = self.store
@@ -632,25 +656,29 @@ class StageCoordinator:
         """Persist completed source evidence before validating or registering files."""
         checkpoint = self.source_checkpoint(run)
         self.workspace.verify_snapshot(self.manifest)
-        with self.store.connect(self.db_path) as conn:
+
+        def save_result(conn):
             current = next(r for r in self.store.runs(conn, self.round_id) if r["run_id"] == run["run_id"])
             recorded = dict(current["dispatch"])
             saved = recorded.get("result_checkpoint")
+            result_checkpoint = checkpoint
             if saved and saved.get("source_pin_error"):
                 # A later complete observation cannot retrospectively prove
                 # the inputs of the execution whose first result pin failed.
                 identity = {key: value for key, value in saved.items() if key != "source_pin_error"}
                 if any(checkpoint.get(key) != value for key, value in identity.items()):
                     raise StageStopped("completed model source checkpoint changed")
-                checkpoint = saved
-            if saved and saved != checkpoint:
+                result_checkpoint = saved
+            if saved and saved != result_checkpoint:
                 raise StageStopped("completed model source checkpoint changed")
-            recorded["result_checkpoint"] = checkpoint
+            recorded["result_checkpoint"] = result_checkpoint
             if failure_kind:
                 recorded["failure_kind"] = failure_kind
             self.store.update_run(conn, run["run_id"], dispatch_json=json.dumps(recorded))
             record_call_event(conn, "stage", run["run_id"], self.task_id, "result_saved", stage=run["stage"])
-        run["dispatch"] = recorded
+            return recorded
+
+        run["dispatch"] = self._write_stage_state(save_result)
 
     def checkpoint_stopped_run(self, run, error):
         """Account for a stopped stage only after exit and unchanged ownership."""
@@ -884,8 +912,7 @@ class StageCoordinator:
                 if not _wait_for_group_exit(launched):
                     raise StageStopped("review worker timeout left a process group; inspect remaining processes")
                 launched = {**launched, "process_exited": True, "interrupted": True}
-                with store.connect(self.db_path) as conn:
-                    store.update_run(conn, run["run_id"], dispatch_json=json.dumps(launched))
+                self._save_run_dispatch(run, launched)
                 run["dispatch"] = launched
                 self.checkpoint_result(run, failure_kind="interrupted")
                 self.release_slot(run, launched)
@@ -893,8 +920,7 @@ class StageCoordinator:
             time.sleep(self.poll_seconds)
         if launched.get("prompt_path"):
             self.bind_native_session(run, launched, worker, Path(launched["prompt_path"]))
-        with store.connect(self.db_path) as conn:
-            store.update_run(conn, run["run_id"], dispatch_json=json.dumps(launched))
+        self._save_run_dispatch(run, launched)
         if not _wait_for_group_exit(launched):
             raise StageStopped(
                 "review leader exited but process group remains; inspect and stop remaining processes before retry"
@@ -1101,11 +1127,7 @@ class StageCoordinator:
         if fallback_reason and not recorded:
             recorded = {"resume_fallback_reason": fallback_reason}
         if recorded:
-            with store.connect(self.db_path) as conn:
-                db_transactions.begin(conn, immediate=True)
-                if not attempt_is_active(conn, self.task_id, self.attempt_id):
-                    raise StageStopped("review owner changed while preparing native resume")
-                store.update_run(conn, run["run_id"], dispatch_json=json.dumps(recorded))
+            self._save_run_dispatch(run, recorded)
             run["dispatch"] = recorded
         failure_kind = "execution"
         try:
@@ -1135,10 +1157,11 @@ class StageCoordinator:
             self.checkpoint_stopped_run(run, exc)
             raise
         except Exception as exc:
-            with store.connect(self.db_path) as conn:
+
+            def record_failure(conn, *, error):
                 current = next(r for r in store.runs(conn, self.round_id) if r["run_id"] == run["run_id"])
                 if current["status"] == ModelRunStatus.STARTING.value and not current["dispatch"].get("pid"):
-                    raise StageStopped("model launch outcome unknown; inspect before retry") from exc
+                    raise StageStopped("model launch outcome unknown; inspect before retry") from error
                 recorded = dict(current["dispatch"])
                 if failure_kind != "execution" or recorded.get("failure_kind") != "execution_complete":
                     recorded["failure_kind"] = failure_kind
@@ -1146,9 +1169,11 @@ class StageCoordinator:
                     conn,
                     run["run_id"],
                     status=ModelRunStatus.FAILED.value,
-                    error=str(exc),
+                    error=str(error),
                     dispatch_json=json.dumps(recorded),
                 )
+
+            self._write_stage_state(partial(record_failure, error=exc))
             if isinstance(exc, ModelRateLimited) and worker.get("fallback_model") and model != worker["fallback_model"]:
                 return self.run_phase(stage, worker, prompt_path, validate, input_hash=input_hash)
             raise

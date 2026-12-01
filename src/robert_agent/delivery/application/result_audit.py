@@ -297,7 +297,7 @@ def audit_completed_results(
                 "ok": False,
                 "status": AuditStatus.POLICY_VIOLATION.value,
                 "violations": [tapd_violation],
-                "safe_error": "GitHub content contains a TAPD identifier or its commit range could not be verified.",
+                "safe_error": "GitHub content contains a private TAPD reference or its commit range could not be verified.",
             }
         if claim and not supervision_actions.finish(
             conn,
