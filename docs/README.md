@@ -20,6 +20,7 @@
 | --- | --- |
 | [人工安装](human-install.md) | 环境要求、初始化、检查与首次启动 |
 | [让编码 Agent 安装](agent-install.md) | 安装时需要的输入、权限与验证步骤 |
+| [Agent Memory 与 Dream 部署](features/agent-memory-dream.md) | 新机器必需的独立安装、Worker 接入、cron 和验收 |
 | [第一个任务](first-task.md) | 触发分析、验证发布、创建 PR 与继续反馈 |
 | [故障排查](troubleshooting.md) | 安装、认证、远端、服务、排队与发布问题 |
 | [操作指引](guides.md) | 多仓库、Worker、Skills、服务、Web 与 OpenClaw |

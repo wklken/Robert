@@ -15,6 +15,9 @@ in the host agent do not change the user's deployment authorization.
 
 - Install `robert-github-agent`.
 - Configure Robert for one existing local GitHub repository.
+- Install and configure agent-memory, Basic Memory, and Dream using the
+  [companion deployment guide](features/agent-memory-dream.md), including actual
+  Worker hooks, the source roster, and cron jobs.
 - Validate GitHub CLI authentication and the configured worker.
 - Prepare Supervisor to manage both daemon and web.
 - Start unattended operation only after explicit user confirmation.
@@ -53,6 +56,10 @@ Determine safely or ask the user for:
    commit identity. Use a dedicated checkout rather than one with unrelated work.
 9. Any existing Robert service or Supervisor configuration that must be
    preserved or stopped before starting this instance.
+10. Approved private agent-memory repository and tool SHA, memory service account,
+    project catalog, complete source/profile roster, Dream coordinator and initial
+    batch, model command/authentication, and cron timezone. Reuse an existing
+    cluster's enrollment and completed backfill records when joining it.
 
 The authenticated `gh` account, configured listening account, and trusted human
 actor are different roles. Verify each; `github.account` does not switch gh login.
@@ -231,6 +238,15 @@ applying them. `robert init --force` replaces the file; it does not preserve cus
 
 ### 7. Validate Readiness
 
+First complete the [Agent Memory and Dream deployment guide](features/agent-memory-dream.md)
+through installation, local configuration, Basic Memory indexing, and actual
+Worker profile integration. Prepare its cron definitions and verify the initial
+Dream prerequisites. These are required new-machine setup steps; Robert's
+installation and readiness commands do not perform or validate them. Respect
+the deployment's authorization for model calls and observation publication.
+If live memory checks are pending, report them explicitly and keep deployment
+acceptance incomplete until they can be verified.
+
 ```bash
 robert config validate \
   --config ~/.config/robert/config.yml \
@@ -293,7 +309,9 @@ backend and content, then follow the backend-specific guide before starting.
 
 Explain which repository and GitHub events Robert will monitor, that accepted
 tasks can publish authorized GitHub actions, the chosen Web access mode, and
-any handoff from an existing service. Ask the user for explicit confirmation before starting unattended operation.
+any handoff from an existing service. Include the separate memory cron jobs:
+collection can call the model and push observations; daily Dream runs only on
+the designated coordinator. Ask the user for explicit confirmation before starting unattended operation.
 
 Only after confirmation, stop the identified earlier instance if applicable,
 then start Supervisor:
@@ -307,6 +325,12 @@ Wait past the configured `startsecs` and verify that both `robert-daemon` and
 `robert-web` report `RUNNING`. Visit `http://127.0.0.1:8765/` and inspect
 `/operations` and the two programs' logs for daemon activity or startup failures.
 Use the actual executable paths resolved in step 8 if not available on PATH.
+
+Within the confirmed authorization, enable the prepared memory cron jobs and
+complete the [memory acceptance checks](features/agent-memory-dream.md#deployment-acceptance).
+Keep periodic collection and daily Dream in cron; the stdio MCP client starts
+its own Basic Memory processes. Verify real execution and results separately
+from Robert's Supervisor statuses.
 
 Starting live polling can execute queued work and write to GitHub. Do not create
 remote test objects during setup or claim that the first cycle made no writes
@@ -342,10 +366,15 @@ Report:
   and access mode; distinguish prepared, started, and verified states.
 - Configured listening account, actual gh account, trusted human, default branch, and verified Git remotes (without credentials).
 - First-task verification status and observed GitHub result, if authorized.
+- Agent-memory tool SHA, Basic Memory version, configuration/state paths,
+  service account, source/profile enrollment, actual recall/completion checks,
+  cron jobs/timezone, and initial/daily Dream results. Distinguish a configured
+  job from a successful execution and a generated proposal from approved knowledge.
 - Every skipped, blocked, or failed check.
 
 Preparation success means Robert is installed, configuration is valid, doctor
 checks pass, Supervisor configuration is ready, and no GitHub write occurred during setup
 verification. Report a skipped startup explicitly. Unattended-operation readiness
 additionally requires user-confirmed startup and evidence from both programs and
-daemon activity; report any GitHub effects observed after startup separately.
+daemon activity, plus the companion memory deployment acceptance checks;
+report any GitHub effects observed after startup separately.
