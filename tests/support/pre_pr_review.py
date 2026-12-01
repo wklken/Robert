@@ -30,11 +30,14 @@ class PrePRReviewFixture(ReviewCoordinatorFixture):
         legacy_report=True,
         pr_first=False,
         deployment_validation=None,
+        post_review=None,
     ):
         config = yaml.safe_load(self.config_path.read_text())
         review = {"workers": workers}
         if deployment_validation is not None:
             review["deployment_validation"] = deployment_validation
+        if post_review is not None:
+            review["post_review"] = post_review
         config["repos"][0]["routes"] = {"new-pr": {"pre_pr_review": review}}
         if tapd:
             config.update(yaml.safe_load(TAPD_CONFIG.format(trusted="alice")))

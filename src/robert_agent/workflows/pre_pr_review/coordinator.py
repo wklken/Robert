@@ -463,6 +463,11 @@ class Coordinator(ReviewStages):
 
     def save_candidate_snapshot(self, candidate, base_sha):
         single_round.preserve_snapshot(self)
+        if self.manifest.get("snapshot_id") and review_publication.enabled(self.plan):
+            with store.connect(self.db_path) as conn:
+                reservation = store.session(conn, round_id=self.round_id)["request"].get("review_publication")
+            if reservation is not None:
+                self.publication().discard_unstarted(self.manifest)
         self.manifest = workspace.prepare_candidate_snapshot(
             self.repo["repo_root"],
             self.repo["worktree_root"],
@@ -663,26 +668,7 @@ class Coordinator(ReviewStages):
                 raise StageStopped("assigned branch changed during base refresh")
         git(self.repo["repo_root"], "fetch", "upstream", changed.current)
         candidate = self.merge_current_base(candidate, changed.current)
-        self.manifest = workspace.prepare_candidate_snapshot(
-            self.repo["repo_root"],
-            self.repo["worktree_root"],
-            self.root,
-            self.round_id,
-            self.repo["full_name"],
-            self.base,
-            changed.current,
-            candidate["head"],
-            self.request["event"],
-            original_request=self.original_request,
-            review_report_mode=self.plan.get("review_report_mode"),
-        )
-        self.manifest.update(
-            candidate=candidate,
-            github_account=self.repo["github_account"],
-            decision_owner=self.scope.get("decision_owner"),
-        )
-        files.atomic_json(Path(self.manifest["context_dir"]) / "manifest.json", self.manifest)
-        self.save_manifest()
+        self.save_candidate_snapshot(candidate, changed.current)
 
     def report(self, records):
         deterministic = self.manifest.get("review_report_mode") == ReviewReportMode.DETERMINISTIC_V1

@@ -57,3 +57,43 @@ class DeploymentValidationConfigTests(ConfigV2Fixture):
                 result = self.validate()
                 self.assertFalse(result["ok"], result)
                 self.assertIn("deployment_validation", result["safe_error"])
+
+
+class PostReviewConfigTests(ConfigV2Fixture):
+    def setUp(self):
+        super().setUp()
+        self.transition = {"from_statuses": ["in_progress"], "to_status": "testing"}
+        self.handoff = {"ready_for_review": True, "tapd": {"project": "tapd.example/100", "bug": self.transition}}
+        self.config["repos"][0]["routes"] = {
+            "new-pr": {"pre_pr_review": {"workers": ["b"], "post_review": self.handoff}}
+        }
+        self.config["tapd"] = {
+            "enabled": True,
+            "projects": [
+                {
+                    "host": "tapd.example",
+                    "workspace_id": "100",
+                    "trusted_user": "alice",
+                    "accept_after": "2026-11-20T01:00:00+00:00",
+                    "label_rules": [{"label": "repo-a", "repository": "example/test"}],
+                }
+            ],
+        }
+
+    def test_preserves_the_project_and_ticket_kind(self):
+        result = self.validate()
+        self.assertTrue(result["ok"], result)
+        route = resolve_route_config(result, result["repos"][0], ROUTE_POLICIES["new-pr"])
+        self.assertEqual(route["pre_pr_review"]["post_review"], self.handoff)
+
+    def test_rejects_an_unconfigured_project(self):
+        self.handoff["tapd"]["project"] = "tapd.example/200"
+        result = self.validate()
+        self.assertFalse(result["ok"], result)
+        self.assertIn("post_review.tapd.project", result["safe_error"])
+
+    def test_rejects_a_transition_to_the_same_status(self):
+        self.transition["to_status"] = "in_progress"
+        result = self.validate()
+        self.assertFalse(result["ok"], result)
+        self.assertIn("post_review.tapd.bug", result["safe_error"])

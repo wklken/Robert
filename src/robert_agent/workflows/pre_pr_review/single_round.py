@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from robert_agent.delivery.application.review_publication import has_possible_remote_effect
 from robert_agent.execution.stages import StageStopped
 from robert_agent.foundation.contracts.execution import ReviewReportMode
 from robert_agent.persistence.rounds import pre_pr_review as store
@@ -22,7 +23,7 @@ def review_started(driver):
     with store.connect(driver.db_path) as conn:
         entry = store.session(conn, round_id=driver.round_id)
         return bool(
-            entry["request"].get("review_publication")
+            has_possible_remote_effect(entry["request"].get("review_publication"))
             or any(run["stage"] in PHASES for run in store.runs(conn, driver.round_id))
         )
 

@@ -594,6 +594,56 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(result["batch_count"], 1)
         self.assertEqual(result["failures"], [{"repo": "example/backend", "reason": "repository_scan_timeout"}])
 
+    def test_slow_repository_gets_a_larger_budget_on_a_later_scan(self):
+        from tests.support import repository_cycle as fixtures
+        from robert_agent.foundation.commands import run_command
+        import os
+        import yaml
+
+        fixture = fixtures.RepositoryCycleFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        config = yaml.safe_load(fixture.config_path.read_text())
+        config["repos"].append({**config["repos"][0], "full_name": "example/healthy"})
+        fixture.config_path.write_text(yaml.safe_dump(config))
+        elapsed = 0.0
+        completed = []
+
+        def remote(command, *, timeout):
+            nonlocal elapsed
+            duration = 37 if command[0] == "example/backend" else 1
+            elapsed += min(duration, timeout)
+            if duration > timeout:
+                raise subprocess.TimeoutExpired(command, timeout)
+            completed.append(command[0])
+            return subprocess.CompletedProcess(command, 0)
+
+        def scan_repo(_config, repo, _session, _hints):
+            name = repo["full_name"]
+            run_command([name], runner=remote)
+            return name
+
+        session = mock.Mock()
+        session.metrics.return_value = {}
+        session.collect_notifications.return_value = {}
+        session.poll_interval_seconds = None
+        with (
+            mock.patch.dict(os.environ, {"_ROBERT_CONTROL_DEADLINE": "60"}),
+            mock.patch.object(time, "monotonic", side_effect=lambda: elapsed),
+            mock.patch.object(github_read, "GitHubReadSession", return_value=session),
+            mock.patch.object(github_budget, "budget", return_value=True),
+            mock.patch.object(synchronization, "scan_repo", side_effect=scan_repo),
+        ):
+            first = synchronization.scan(fixture.config_path)
+            elapsed = 0
+            second = synchronization.scan(fixture.config_path)
+
+        self.assertEqual(first["failures"], [{"repo": "example/backend", "reason": "repository_scan_timeout"}])
+        self.assertEqual(first["batch_count"], 1)
+        self.assertEqual(second["failures"], [])
+        self.assertEqual(second["batch_count"], 2)
+        self.assertEqual(completed, ["example/healthy", "example/healthy", "example/backend"])
+
     def test_refresh_completion_preserves_poll_schedule_and_applies_its_retry_gate(self):
         from types import SimpleNamespace
         from tests.support import retention as fixtures

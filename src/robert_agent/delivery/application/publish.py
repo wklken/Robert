@@ -9,7 +9,7 @@ from robert_agent.foundation.contracts.work import REMEDIATION_TASK_KINDS
 from robert_agent.persistence import database as db_database
 from robert_agent.persistence import errors as db_errors
 
-from robert_agent.persistence import records as db_records
+from robert_agent.persistence import records as db_records, transactions
 from robert_agent.persistence.queries import github_actions as db_read_github_actions
 from robert_agent.persistence.queries import tasks as db_read_tasks
 from robert_agent.persistence.stores import github_actions as db_write_github_actions
@@ -18,7 +18,7 @@ import argparse
 from contextlib import closing
 import subprocess
 from robert_agent.delivery.application import reconcile as publication_reconcile
-from robert_agent.execution import operations as execution_operations
+from robert_agent.execution import operations as execution_operations, ownership
 from robert_agent.persistence import execution_control as execution_store
 from robert_agent.supervision.application import publication as supervision_publication
 from robert_agent.foundation.commands import emit, run_command as control_command
@@ -403,10 +403,20 @@ def publish_ready_actions(
                         current = {**current, "state": "attention"}
                     if reconciliation["status"] == "confirmed_absent" and scope is not None:
                         with closing(db_database.connect(db_path)) as conn, conn:
+                            transactions.begin(conn, immediate=True)
                             terminal_task = db_records.first(
                                 db_read_tasks.find_lifecycle_by_task_id(conn, action["task_id"])
                             )
-                            if terminal_task and terminal_task[0] in {"canceled", "failed", "ignored"}:
+                            ended_episode = (
+                                ownership.terminal_subject_for_task(conn, action["task_id"])
+                                if scope.get("task_kind") in REMEDIATION_TASK_KINDS and scope.get("episode_id")
+                                else None
+                            )
+                            if (terminal_task and terminal_task[0] in {"canceled", "failed", "ignored"}) or (
+                                ended_episode
+                                and ended_episode["subject_type"] == "remediation_episode"
+                                and ended_episode["subject_id"] == scope["episode_id"]
+                            ):
                                 latest = intent_facts.load_intent(conn, action["action_id"])
                                 execution_store.transition_publication_intent(
                                     conn,

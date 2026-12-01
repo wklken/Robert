@@ -207,6 +207,8 @@ def _normalize(config, path, skip_external):
         if set(messaging["repos"]) - {repo["full_name"] for repo in result["repos"]}:
             raise ValueError("messaging.repos must reference configured repositories")
     result["tapd"] = tapd_config.normalize(config["tapd"], repositories={repo["full_name"] for repo in result["repos"]})
+    for repo in result["repos"]:
+        tapd_config.validate_review_transition(result["tapd"], repo)
     result["proposer"] = _proposer(config["proposer"], result)
     return result
 

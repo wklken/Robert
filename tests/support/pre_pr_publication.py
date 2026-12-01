@@ -62,6 +62,10 @@ class ReviewRemote:
                 "state": "open",
             }
             return self.completed(args, self.url, effect="open")
+        if args[1:3] == ["pr", "ready"]:
+            assert args[3:] == ["72", "--repo", self.repo]
+            self.pr["draft"] = False
+            return self.completed(args, {}, effect="ready")
         if args[1:3] == ["api", "user"]:
             return self.completed(args, {"login": self.scope["github_account"]})
         if args[1:3] == ["api", f"repos/{self.repo}/pulls/72"]:
@@ -81,13 +85,17 @@ class ReviewRemote:
 
 
 class PrePRPublicationFixture(PrePRReviewFixture):
-    def setup_publication(self, workers=("claude",), *, local=False, deployment_validation=None):
+    def setup_publication(
+        self, workers=("claude",), *, local=False, tapd=False, deployment_validation=None, post_review=None
+    ):
         driver = self.start(
             list(workers),
             legacy=False,
             legacy_report=False,
             pr_first=True,
             local=local,
+            tapd=tapd,
+            post_review=post_review,
             deployment_validation=deployment_validation,
         )
         remote = ReviewRemote(driver, self.git_fixture.base)
