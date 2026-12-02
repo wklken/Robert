@@ -1,3 +1,4 @@
+import os
 import time
 from robert_agent.adapters.github import client as github_client
 from robert_agent.work.application import synchronization as synchronization
@@ -17,6 +18,7 @@ from robert_agent.runtime import daemon
 from robert_agent.runtime import cycle as run_once
 from robert_agent.persistence.schema import database as storage
 from robert_agent.configuration import command as validate_config
+from robert_agent.foundation.commands import ScopedDeadlineExceeded, limit_command_deadline
 from robert_agent.work import repositories as work_repositories
 from robert_agent.adapters.github.read import GitHubReadSession
 
@@ -121,20 +123,16 @@ class GitHubScanRemediationTests(unittest.TestCase):
         with closing(sqlite3.connect(config["db_path"])) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM github_scan_batches").fetchone()[0], 1)
 
-    def test_unchanged_prs_share_one_probe_and_refresh_ci_again_when_due(self):
+    def track_open_prs(self, config, repo_id, numbers, created):
         from robert_agent.work.application import completion
 
-        _, config, repo_id = self.fixture()
         repo = config["repos"][0]
-        repo["pr_automation"]["conflict"]["enabled"] = True
-        repo["pr_automation"]["ci"]["enabled"] = True
-        created = "2026-11-07T00:00:00+00:00"
         with closing(sqlite3.connect(config["db_path"])) as conn, conn:
             conn.execute(
                 "INSERT INTO workstreams(workstream_id,repo_id,created_at,updated_at) VALUES ('origin',?,?,?)",
                 (repo_id, created, created),
             )
-            for number in (41, 42):
+            for number in numbers:
                 completion._materialize_open_pr_workstream(
                     conn,
                     repo_id,
@@ -143,6 +141,14 @@ class GitHubScanRemediationTests(unittest.TestCase):
                     {"type": "open_pr", "url": f"https://github.com/{repo['full_name']}/pull/{number}"},
                     created,
                 )
+
+    def test_unchanged_prs_share_one_probe_and_refresh_ci_again_when_due(self):
+        _, config, repo_id = self.fixture()
+        repo = config["repos"][0]
+        repo["pr_automation"]["conflict"]["enabled"] = True
+        repo["pr_automation"]["ci"]["enabled"] = True
+        created = "2026-11-07T00:00:00+00:00"
+        self.track_open_prs(config, repo_id, (41, 42), created)
 
         clock = 1000
         head = "first"
@@ -201,6 +207,67 @@ class GitHubScanRemediationTests(unittest.TestCase):
             scan()
             self.assertEqual({call.args[1] for call in health.call_args_list}, {41, 42})
             self.assertEqual(ci.call_count, 3)
+
+    def test_timed_out_probe_leaves_budget_for_direct_pr_reads(self):
+        _, config, repo_id = self.fixture()
+        repo = config["repos"][0]
+        repo["pr_automation"]["conflict"]["enabled"] = True
+        self.track_open_prs(config, repo_id, (41, 42), "2026-11-07T00:00:00+00:00")
+        elapsed = 0.0
+        direct_reads = []
+        probe_timeouts = []
+
+        def runner(args, *, timeout, **kwargs):
+            nonlocal elapsed
+            endpoint = args[2]
+            if endpoint == "graphql":
+                probe_timeouts.append(timeout)
+                elapsed += timeout
+                raise subprocess.TimeoutExpired(args, timeout)
+            direct_reads.append(endpoint)
+            elapsed += 0.25
+            return subprocess.CompletedProcess(args, 0, '{"state":"open"}', "")
+
+        with (
+            mock.patch.dict(os.environ, {"_ROBERT_CONTROL_DEADLINE": "60"}),
+            mock.patch("time.monotonic", side_effect=lambda: elapsed),
+            mock.patch.object(synchronization.pr_health, "fetch_pr_snapshot", return_value={}) as health,
+        ):
+            for _ in range(2):
+                elapsed = 0
+                session = GitHubReadSession(config["db_path"], account=repo["github_account"], runner=runner)
+                session.search_allowed = False
+                with limit_command_deadline(4):
+                    self.assertIsNotNone(synchronization.scan_repo(config, repo, session, []))
+
+        self.assertEqual(probe_timeouts, [1, 1])
+        self.assertEqual(direct_reads, [f"repos/{repo['full_name']}/issues/{n}" for n in (41, 42, 41, 42)])
+        self.assertEqual([call.args[1] for call in health.call_args_list], [41, 42, 41, 42])
+
+    def test_probe_timeout_preserves_the_repository_deadline(self):
+        _, config, repo_id = self.fixture()
+        repo = config["repos"][0]
+        self.track_open_prs(config, repo_id, (41, 42), "2026-11-07T00:00:00+00:00")
+        elapsed = 0.0
+        calls = []
+
+        def runner(args, *, timeout, **kwargs):
+            nonlocal elapsed
+            calls.append(args[2])
+            elapsed = 4
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        session = GitHubReadSession(config["db_path"], account=repo["github_account"], runner=runner)
+        session.search_allowed = False
+        with (
+            mock.patch.dict(os.environ, {"_ROBERT_CONTROL_DEADLINE": "60"}),
+            mock.patch("time.monotonic", side_effect=lambda: elapsed),
+            limit_command_deadline(4),
+            self.assertRaises(ScopedDeadlineExceeded),
+        ):
+            synchronization.scan_repo(config, repo, session, [])
+
+        self.assertEqual(calls, ["graphql"])
 
     def test_scan_records_path_selected_workflow_logs_for_repair_replay(self):
         from robert_agent.adapters.github.recording import ReplayRunner
