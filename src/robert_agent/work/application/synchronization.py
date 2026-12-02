@@ -24,6 +24,7 @@ from robert_agent.configuration import command as validate_config
 from robert_agent.foundation.commands import ControlDeadlineExceeded, ScopedDeadlineExceeded
 from robert_agent.foundation.commands import control_deadline, limit_command_deadline
 from robert_agent.foundation import tapd_identity
+from robert_agent.foundation.timestamps import utc_timestamp
 from robert_agent.adapters.github import read as github_read
 from robert_agent.adapters.github import recording as github_recording
 from robert_agent.adapters.github import budget as github_budget
@@ -36,6 +37,14 @@ from robert_agent.work.application import tapd_scan
 from robert_agent.work import dependency_merge
 
 from robert_agent.work import source_policy as source_policy
+
+_PR_RECHECK_SECONDS = 180
+
+
+class _RepositoryScanTimeout(ScopedDeadlineExceeded):
+    def __init__(self, error, batch_id):
+        super().__init__(error.cmd, error.timeout)
+        self.batch_id = batch_id
 
 
 def review_allowlist(config, repo):
@@ -91,7 +100,7 @@ def scan_repo(config, repo, session, hints):
             for registration in dependency_merge.pending(conn, repo_id)
         }
         pending_rows = db_read_github_scan_batches.find_for_scan_repo(conn, repo_id)
-        pending = [(row[2],) for row in pending_rows]
+        pending_events = [raw for row in pending_rows for raw in json.loads(row[2])]
         # A successful batch is not proof that every driving event created a
         # task. Reobserve orphaned requests; never dispatch their saved payload
         # or its historical authorization without fresh source reads.
@@ -99,20 +108,21 @@ def scan_repo(config, repo, session, hints):
         unlinked = db_read_github_events.scan_repo_filtered(conn, trusted, repo_id, repo["github_account"])
         tapd = config.get("tapd") or {}
         review_targets = (
-            [
+            {
                 number
                 for _stream, _source, number, project_key, _closed_at in db_read_workstreams.find_tapd_pull_requests_for_review_sync(
                     conn, repo_id
                 )
                 if tapd_policy.project_for(tapd, project_key)
-            ]
+            }
             if tapd.get("enabled")
-            else []
+            else set()
         )
+    tracked_sources = {(kind, number) for kind, number, _ in sources}
     hints = list(hints)
     recovery_events = [json.loads(encoded) for (encoded,) in unlinked]
     for raw in [
-        *(raw for (encoded,) in pending for raw in json.loads(encoded)),
+        *pending_events,
         *(raw for raw in recovery_events if raw.get("drives_execution")),
     ]:
         source = (raw.get("source_type", "issue"), raw["number"])
@@ -133,48 +143,64 @@ def scan_repo(config, repo, session, hints):
             )
     remote_states = {}
     context = context_digest(repo, known, config=config)
-    try:
-        for source_type, number, health_candidate in sources:
-            remote_states[(source_type, number)] = github_sources.read_source_state(
-                repo["full_name"], source_type, number, recorded
+    identifier = None
+    discovery_complete = False
+    observations_saved = False
+    observed = set()
+    checkpoints = {}
+    incomplete = set()
+    saved_notification_events = set()
+
+    def complete_sources(sources):
+        return {
+            source
+            for source in sources
+            if remote_states.get(source) is not None
+            and source not in incomplete
+            and discover.source_key(repo["full_name"], *source) not in session.failed_sources
+        }
+
+    def save_notification_events(events):
+        nonlocal identifier
+        fresh = {
+            event["event_fingerprint"]: event
+            for event in events
+            if event.get("event_fingerprint")
+            and event["event_fingerprint"] not in saved_notification_events
+            and event.get("authorization_lookup_complete") is True
+            and (event.get("event_type") != "notification" or event.get("trusted_trigger_found"))
+        }
+        if not fresh:
+            return
+        with closing(db_database.connect(db_path, timeout=5)) as conn:
+            existing = {row[0] for row in db_read_github_events.find_existing_fingerprints(conn, fresh)}
+        if not (new := [event for fingerprint, event in fresh.items() if fingerprint not in existing]):
+            return
+        sources = {(event.get("source_type", "issue"), event["number"]) for event in new}
+        for source in sources:
+            if source not in remote_states:
+                remote_states[source] = github_sources.read_source_state(repo["full_name"], *source, recorded)
+        covered = {source for source in complete_sources(sources) if remote_states[source]["state"] == "open"}
+        ready = [event for event in new if (event.get("source_type", "issue"), event["number"]) in covered]
+        if ready:
+            batch_id = scan_batches.save_batch(
+                db_path, repo_id, context, ready, recorded.responses, complete_sources=covered
             )
-            if health_candidate and any((automation.get(k) or {}).get("enabled") for k in ("ci", "conflict")):
-                snapshot = pr_health.fetch_pr_snapshot(repo["full_name"], number, runner=recorded)
-                if (
-                    snapshot
-                    and snapshot.get("author_login", "").casefold() == repo["github_account"].casefold()
-                    and ci.get("enabled")
-                    and snapshot.get("head_sha")
-                ):
-                    pr_health.collect_ci_observations(
-                        repo["full_name"],
-                        snapshot["head_sha"],
-                        check_allowlist=ci["check_allowlist"],
-                        workflow_path_allowlist=ci.get("workflow_path_allowlist", []),
-                        max_summary_chars=ci["max_failure_summary_chars"],
-                        runner=recorded,
-                    )
-        for number in sorted(dependency_numbers):
-            if ("pull_request", number) not in remote_states:
-                # Dependency reads do not import remote work. A verified merge
-                # can enqueue an observation for the normal local consumer.
-                remote_states[("pull_request", number)] = github_sources.read_source_state(
-                    repo["full_name"], "pull_request", number, recorded
-                )
-        # A newly closed PR's final review read must follow its state observation.
-        for number in review_targets:
-            try:
-                discover.reviewed_revisions(repo["full_name"], number, recorded, own_login=repo["github_account"])
-            except ControlDeadlineExceeded:
-                raise
-            except (OSError, subprocess.TimeoutExpired):
-                continue
+            identifier = identifier or batch_id
+            saved_notification_events.update(event["event_fingerprint"] for event in ready)
+
+    try:
+        # Recheck pending work even when discovery fails. Its older safety
+        # evidence may otherwise outlive a source closure or failed read.
+        for source in dict.fromkeys((raw.get("source_type", "issue"), raw["number"]) for raw in pending_events):
+            remote_states[source] = github_sources.read_source_state(repo["full_name"], *source, recorded)
         events = session.collect_events(
             repo,
             known_workstreams=known,
             notification_hints=hints,
             include_notifications=False,
             review_author_allowlist=review_allowlist(config, repo),
+            on_notification_events=save_notification_events,
         )
         # Notification lookup can return only the latest mention (or an older
         # assignment). Read the full discussion for each orphaned source so an
@@ -182,7 +208,10 @@ def scan_repo(config, repo, session, hints):
         for source_type, number in dict.fromkeys(
             (raw.get("source_type", "issue"), raw["number"]) for raw in recovery_events if raw.get("drives_execution")
         ):
-            if remote_states.get((source_type, number)) is None:
+            source = (source_type, number)
+            if source not in remote_states:
+                remote_states[source] = github_sources.read_source_state(repo["full_name"], *source, recorded)
+            if remote_states[source] is None:
                 continue
             raw = {"number": number, "source_type": source_type, "event_type": "notification"}
             enriched, state = discover.refresh_source_metadata(raw, repo, session)
@@ -197,7 +226,7 @@ def scan_repo(config, repo, session, hints):
                 notification_hints=[h for h in hints if h["number"] == number and h["source_type"] == source_type],
             )
             events.extend(event for event in discussion if event.get("event_type") != "notification")
-        for raw in [*events, *(raw for (encoded,) in pending for raw in json.loads(encoded))]:
+        for raw in events:
             source = (raw.get("source_type", "issue"), raw["number"])
             if source not in remote_states:
                 remote_states[source] = github_sources.read_source_state(repo["full_name"], *source, recorded)
@@ -206,50 +235,133 @@ def scan_repo(config, repo, session, hints):
             for raw in events
             if raw.get("authorization_lookup_complete") is False
         }
-        covered = {
-            source
-            for source, state in remote_states.items()
-            if state is not None
-            and source not in incomplete
-            and discover.source_key(repo["full_name"], *source) not in session.failed_sources
-        }
+        covered = complete_sources(remote_states)
         with closing(db_database.connect(db_path, timeout=5)) as conn, conn:
             for old_id, old_context, encoded, retry_at in pending_rows:
                 old_sources = {(raw.get("source_type", "issue"), raw["number"]) for raw in json.loads(encoded)}
                 if old_context != context and retry_at <= time.time() and not old_sources <= covered:
                     scan_batches.fail_batch(conn, old_id, "source_refresh_unavailable", time.time())
-        events = source_policy.refresh_pending_events(
-            events, [raw for (encoded,) in pending for raw in json.loads(encoded)], covered, repo
-        )
-        # Empty polling is not local work. Tracked or pending sources still
-        # need a batch for closure, remediation and current-authority checks.
-        dependency_ready = any(
-            dependency_merge.merge_proven(
-                remote_states.get(("pull_request", number)),
-                f"https://github.com/{repo['full_name']}/pull/{number}",
-            )
-            for number in dependency_numbers
-        )
-        if events or sources or pending_rows or review_targets or dependency_ready:
-            identifier = scan_batches.save_batch(
+        events = source_policy.refresh_pending_events(events, pending_events, covered, repo)
+        events = [event for event in events if event.get("event_fingerprint") not in saved_notification_events]
+        discovery_complete = True
+        if events or pending_rows:
+            batch_id = scan_batches.save_batch(
                 db_path, repo_id, context, events, recorded.responses, complete_sources=covered
             )
-        else:
-            identifier = None
+            identifier = identifier or batch_id
+
+        tracked = {(kind, number): health for kind, number, health in sources}
+        for number in dependency_numbers | review_targets:
+            tracked.setdefault(("pull_request", number), False)
+        pr_numbers = [number for kind, number in tracked if kind == "pull_request"]
+        previous = session.pr_poll_checkpoints(repo["full_name"], pr_numbers) if pr_numbers else {}
+        signals = github_sources.read_pr_signals(repo["full_name"], pr_numbers, session) if len(pr_numbers) > 1 else {}
+
+        def last_attempt(entry):
+            kind, number = entry[0]
+            return previous.get(number, {}).get("attempted", 0) if kind == "pull_request" else 0
+
+        for source, health in sorted(tracked.items(), key=last_attempt):
+            source_type, number = source
+            checkpoint = previous.get(number, {}) if source_type == "pull_request" else {}
+            signal = signals.get(number) if source_type == "pull_request" else None
+            version = [context, automation, signal]
+            if (
+                signal
+                and checkpoint.get("version") == version
+                and session.now() < checkpoint["attempted"] + _PR_RECHECK_SECONDS
+            ):
+                continue
+            if source_type == "pull_request":
+                checkpoints[number] = {"attempted": session.now()}
+            if source not in remote_states:
+                remote_states[source] = github_sources.read_source_state(repo["full_name"], *source, recorded)
+            state = remote_states[source]
+            review_due = source_type == "pull_request" and number in review_targets
+            if state is None and not review_due:
+                continue
+            complete = _observe_pr_details(repo, source_type, number, state, health, review_due, recorded)
+            if complete and state is not None and source_type == "pull_request":
+                checkpoints[number]["version"] = version
+            if (
+                review_due
+                or source in tracked_sources
+                or dependency_merge.merge_proven(state, f"https://github.com/{repo['full_name']}/pull/{number}")
+            ):
+                observed.add(source)
+
+        if observed:
+            background_batch = scan_batches.save_batch(
+                db_path, repo_id, context, [], recorded.responses, complete_sources=complete_sources(observed) | covered
+            )
+            identifier = identifier or background_batch
+        elif not identifier or checkpoints:
             with closing(db_database.connect(db_path, timeout=5)) as conn, conn:
                 scan_batches.save_reads(conn, repo_id, recorded.responses, time.time())
-    except Exception:
-        # A later discovery/search failure must not resurrect an older successful
-        # safety read. Publish both fresh state and explicit failed-read markers.
-        with closing(db_database.connect(db_path, timeout=5)) as conn, conn:
-            scan_batches.save_reads(conn, repo_id, recorded.responses, time.time())
-            for old_id, old_context, _encoded, retry_at in pending_rows:
-                if old_context != context and retry_at <= time.time():
-                    scan_batches.fail_batch(conn, old_id, "discovery_refresh_failed", time.time())
+        observations_saved = True
+    except Exception as exc:
+        scoped_timeout = isinstance(exc, ScopedDeadlineExceeded)
+        if scoped_timeout and observed:
+            background_batch = scan_batches.save_batch(
+                db_path, repo_id, context, [], recorded.responses, complete_sources=complete_sources(observed)
+            )
+            identifier = identifier or background_batch
+            observations_saved = True
+        else:
+            # Keep failed-read markers so a newer failure cannot expose an older safety read.
+            with closing(db_database.connect(db_path, timeout=5)) as conn, conn:
+                scan_batches.save_reads(conn, repo_id, recorded.responses, time.time())
+                if not discovery_complete:
+                    for old_id, old_context, _encoded, retry_at in pending_rows:
+                        if old_context != context and retry_at <= time.time():
+                            scan_batches.fail_batch(conn, old_id, "discovery_refresh_failed", time.time())
+        if scoped_timeout:
+            raise _RepositoryScanTimeout(exc, identifier) from exc
         raise
+    finally:
+        if checkpoints:
+            if not observations_saved:
+                for checkpoint in checkpoints.values():
+                    checkpoint.pop("version", None)
+            session.save_pr_poll_checkpoints(repo["full_name"], checkpoints)
     with closing(db_database.connect(db_path, timeout=5)) as conn, conn:
         db_write_wakeups.update_for_scan_repo(conn, repo_id)
     return identifier
+
+
+def _observe_pr_details(repo, source_type, number, state, health, review_due, recorded):
+    if source_type != "pull_request":
+        return True
+    name, account = repo["full_name"], repo["github_account"]
+    automation = repo.get("pr_automation") or {}
+    ci = automation.get("ci") or {}
+    health_enabled = ci.get("enabled") or (automation.get("conflict") or {}).get("enabled")
+    if health and state and state["state"] == "open" and health_enabled:
+        snapshot = pr_health.fetch_pr_snapshot(name, number, runner=recorded)
+        if snapshot is None:
+            return False
+        if (
+            ci.get("enabled")
+            and snapshot.get("author_login", "").casefold() == account.casefold()
+            and snapshot.get("head_sha")
+        ):
+            pr_health.collect_ci_observations(
+                name,
+                snapshot["head_sha"],
+                check_allowlist=ci["check_allowlist"],
+                workflow_path_allowlist=ci.get("workflow_path_allowlist", []),
+                max_summary_chars=ci["max_failure_summary_chars"],
+                runner=recorded,
+            )
+    if review_due:
+        # A newly closed PR's final review read must follow its state observation.
+        try:
+            return discover.reviewed_revisions(name, number, recorded, own_login=account) is not None
+        except ControlDeadlineExceeded:
+            raise
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return True
 
 
 def _wake_tapd_repositories(config, repos):
@@ -276,14 +388,32 @@ def _wake_tapd_repositories(config, repos):
         wakeup_notifier.notify(db_path)
 
 
-def _scan_deadline(remaining_units):
+def _scan_deadline(remaining_units, weight=1):
     deadline = control_deadline()
     now = time.monotonic()
     if deadline is None or deadline <= now:
         return None
     available = deadline - now
     # Leave bounded time to commit observations and return the result to the parent.
-    return now + (available - min(5, available / 10)) / remaining_units
+    return now + (available - min(5, available / 10)) * weight / remaining_units
+
+
+def _repo_scan_weights(db_path, repos, buckets):
+    now = time.time()
+    with closing(db_database.connect(db_path, timeout=5)) as conn:
+        for repo in repos:
+            name = repo["full_name"]
+            hints = buckets[repo["github_account"]].get(name, [])
+            activity = {
+                (hint.get("source_type"), hint.get("number"))
+                for hint in hints
+                if hint.get("notification_reason") in discover.TRIGGER_NOTIFICATION_REASONS
+                and (occurred := utc_timestamp(hint.get("event_at")))
+                and 0 <= now - occurred.timestamp() <= 1800
+            }
+            repo_id = work_repositories.lookup_id(conn, name)
+            tracked_prs = len(db_read_workstreams.find_for_scan_repo(conn, repo_id)) if repo_id else 0
+            yield repo, hints, 1 + min(3, (tracked_prs + 5) // 6) + min(3, len(activity))
 
 
 def scan(config_path, *, runner=subprocess.run, refresh_context=False, tapd_runner=None):
@@ -307,7 +437,7 @@ def scan(config_path, *, runner=subprocess.run, refresh_context=False, tapd_runn
         account_repositories.setdefault(repo["github_account"], []).append(repo)
     scan_tapd = not refresh_context and bool((config.get("tapd") or {}).get("enabled"))
     remaining = len(account_repositories) + len(repos) + int(scan_tapd)
-    sessions, buckets, failures, batches = {}, {}, [], []
+    sessions, buckets, failures, batches = {}, {}, [], set()
     for account, account_repos in account_repositories.items():
         deadline = _scan_deadline(remaining)
         remaining -= 1
@@ -341,35 +471,48 @@ def scan(config_path, *, runner=subprocess.run, refresh_context=False, tapd_runn
             raise
         except (subprocess.SubprocessError, OSError, ValueError):
             failures.append({"account": account, "reason": "rate_limit_check_failed"})
-    for repo in repos:
-        deadline = _scan_deadline(remaining)
-        remaining -= 1
-        if repo["github_account"] not in buckets:
-            continue
-        try:
-            with limit_command_deadline(deadline):
-                identifier = scan_repo(
-                    config,
-                    repo,
-                    sessions[repo["github_account"]],
-                    buckets[repo["github_account"]].get(repo["full_name"], []),
-                )
+    eligible = [repo for repo in repos if repo["github_account"] in buckets]
+    weighted_repos = list(_repo_scan_weights(db_path, eligible, buckets))
+
+    def scan_repositories(plans, *, reserve=0):
+        remaining_weight = sum(weight for _, _, weight in plans) + reserve
+        deferred = []
+        for repo, hints, weight in plans:
+            deadline = _scan_deadline(remaining_weight, weight)
+            remaining_weight -= weight
+            identifier = None
+            try:
+                with limit_command_deadline(deadline):
+                    identifier = scan_repo(config, repo, sessions[repo["github_account"]], hints)
+            except ScopedDeadlineExceeded as exc:
+                if isinstance(exc, _RepositoryScanTimeout):
+                    identifier = exc.batch_id
+                    deferred.append((repo, hints, weight))
+                failures.append({"repo": repo["full_name"], "reason": "repository_scan_timeout"})
+            except ControlDeadlineExceeded:
+                raise
+            except (subprocess.SubprocessError, OSError, ValueError, db_errors.Error):
+                failures.append({"repo": repo["full_name"], "reason": "repo_scan_failed"})
             if identifier is not None:
-                batches.append(identifier)
-        except ScopedDeadlineExceeded:
-            failures.append({"repo": repo["full_name"], "reason": "repository_scan_timeout"})
-        except ControlDeadlineExceeded:
-            raise
-        except (subprocess.SubprocessError, OSError, ValueError, db_errors.Error):
-            failures.append({"repo": repo["full_name"], "reason": "repo_scan_failed"})
+                batches.add(repo["full_name"])
+        return deferred
+
+    deferred = scan_repositories(weighted_repos, reserve=int(scan_tapd))
     try:
-        with limit_command_deadline(_scan_deadline(remaining) if scan_tapd else None):
+        with limit_command_deadline(_scan_deadline(1) if scan_tapd else None):
             tapd = {} if refresh_context else tapd_scan.scan(config, runner=tapd_runner)
     except ScopedDeadlineExceeded:
         failures.append({"provider": "tapd", "reason": "tapd_scan_timeout"})
         tapd = {"enabled": True, "projects": [], "status": "timed_out"}
     if tapd.get("enabled"):
         _wake_tapd_repositories(config, repos)
+    deadline = control_deadline()
+    if deferred and deadline is not None and deadline - time.monotonic() > 10:
+        retrying = {repo["full_name"] for repo, _, _ in deferred}
+        failures[:] = [
+            item for item in failures if item["reason"] != "repository_scan_timeout" or item["repo"] not in retrying
+        ]
+        scan_repositories(deferred)
     intervals = [session.poll_interval_seconds for session in sessions.values() if session.poll_interval_seconds]
     return {
         **({"tapd": tapd} if tapd.get("enabled") else {}),

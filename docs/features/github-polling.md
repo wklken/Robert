@@ -17,12 +17,14 @@ The daemon owns scanner and publisher subprocesses. Their startup identity is pe
 
 Inside the scanner's control deadline, account reads, repository reads, and
 enabled TAPD scanning receive separate portions of the remaining command time.
-Unused time stays available for later sources. Repository order rotates across
-scans and daemon restarts, with separate positions for regular polls and
-context refreshes. Later repositories can use time left by earlier ones.
-A source that exceeds its portion reports a scoped timeout, and scanning
-continues within the remaining budget. A failure of the whole scanner still
-uses the control lane's retry budget.
+Repositories with recent mention, assignment or review requests and more tracked
+PRs receive a larger share. Repository order rotates across scans and daemon
+restarts, with separate positions for regular polls and context refreshes.
+The scanner commits newly discovered events and wakes the local drain before
+refreshing tracked PR health. When a repository reaches its deadline, the scanner
+saves completed observations and continues with other repositories and TAPD.
+If time remains, it makes one more pass over the repositories that timed out.
+A failure of the whole scanner still uses the control lane's retry budget.
 
 `robert daemon run --once` and standalone `run once` retain the synchronous diagnostic path. The three lanes apply to the resident service.
 
@@ -83,7 +85,7 @@ The result also reports `deduplicated_summaries`, `referenced_step_outputs` and
 | Notifications | A first-page conditional GET uses `If-Modified-Since`. HTTP 304 reuses a complete local notification snapshot. HTTP 200 follows pagination; the snapshot and `Last-Modified` marker are saved together only after every page succeeds. Notifications remain unread on GitHub. |
 | Search | Successful results are reused for five minutes. Changed notification hints for that repository force a refresh. A search-quota shortage can reuse the last successful snapshot up to thirty minutes old while notifications continue. The five-minute freshness deadline and thirty-minute retention deadline are separate; older snapshots are not replayed. |
 | Source discovery | Complete event outputs are cached by source version, notification hints, account/host, trust settings, effective review allowlist, and known-workstream membership. The cache expires after thirty minutes, forcing a full detail refresh. |
-| Reconciliation | Sources selected by the existing workstream reconciliation query, plus sources in pending non-attention batches, are checked each scan. Historical unauthorized sources without a workstream do not enter that query. An open PR needs only its issue state; a closed PR uses `pull_request.merged_at`, with a pull-detail fallback when that field is absent. |
+| Reconciliation | Events and pending batches receive current source-state reads. Where several tracked PRs need monitoring, one query per group of up to 40 checks PR state, last update, head and target branch revision. An unchanged PR with a completed observation is refreshed after three minutes so CI changes on an unchanged commit are still checked. Missing signals fall back to direct observations, and each poll starts with the least recently attempted PRs. The detailed read uses issue state and, for a closed PR, `pull_request.merged_at` or pull details as a fallback. |
 | CI and publication validation | Resolve the current base branch ref alongside PR head and mergeability. The scanner retains a bounded, redacted excerpt of failed Actions steps for local replay. If redaction blocks an excerpt, the replay retains a safe failure category and the workflow observation retains available GitHub job and failed step numbers. Blocked evidence cannot authorize remediation. Discovery caches do not authorize publication or replace CI evidence. |
 
 Notification polling follows `X-Poll-Interval` when supplied, with a 60-second fallback after a completed scan. `Retry-After` on notification responses and core-quota reset times can extend the delay. A full worker pool does not increase the resident scanner interval to 600 seconds. `github.polling.fallback_seconds` still controls delayed startup and recovery after a scanner failure without a returned interval. Polling is scheduled after a scan completes, so a slow scan cannot overlap another scan in the same daemon. While a scan is running, the daemon waits on its local polling/wakeup interval instead of treating the elapsed remote poll deadline as immediate work. An unchanged child-attention condition is reported once.

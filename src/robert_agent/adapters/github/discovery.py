@@ -12,6 +12,7 @@ from robert_agent.foundation.commands import emit
 
 
 SOURCE_CONTEXT_VERSION = 4
+TRIGGER_NOTIFICATION_REASONS = frozenset({"mention", "team_mention", "assign", "review_requested"})
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -1012,6 +1013,7 @@ def collect_live_events(
     include_notifications=True,
     review_author_allowlist=None,
     read_session=None,
+    on_notification_events=None,
 ):
     repo = repo_config["full_name"]
     github_account = repo_config["github_account"]
@@ -1051,6 +1053,33 @@ def collect_live_events(
             review_author_allowlist=review_author_allowlist,
             notification_hints=hints,
         )
+
+    notification_events = []
+    ordered_notifications = notification_raws
+    if on_notification_events is not None:
+        ordered_notifications = sorted(
+            notification_raws,
+            key=lambda raw: (raw.get("notification_reason") in TRIGGER_NOTIFICATION_REASONS, raw.get("event_at") or ""),
+            reverse=True,
+        )
+    for raw in ordered_notifications:
+
+        def load_notification(raw=raw):
+            enriched, source_state = refresh_source_metadata(raw, repo_config, runner)
+            if source_state and source_state.lower() != "open":
+                return []
+            return _trusted_triggers_from_source(
+                enriched,
+                repo_config,
+                runner,
+                known_workstreams=known_workstreams,
+                review_author_allowlist=review_author_allowlist,
+            )
+
+        events = source_events(raw, load_notification)
+        if on_notification_events is not None and raw.get("notification_reason") in TRIGGER_NOTIFICATION_REASONS:
+            on_notification_events(events)
+        notification_events.extend(events)
 
     assigned = search(
         [
@@ -1111,25 +1140,7 @@ def collect_live_events(
 
         raw_events.extend(source_events(raw, load_mentions))
 
-    for raw in notification_raws:
-        if raw.get("repo_full_name") != repo:
-            continue
-
-        def load_notification(raw=raw):
-            enriched, source_state = refresh_source_metadata(raw, repo_config, runner)
-            if source_state and source_state.lower() != "open":
-                return []
-            return _trusted_triggers_from_source(
-                enriched,
-                repo_config,
-                runner,
-                known_workstreams=known_workstreams,
-                review_author_allowlist=review_author_allowlist,
-            )
-
-        raw_events.extend(source_events(raw, load_notification))
-
-    return raw_events
+    return raw_events + notification_events
 
 
 def build_repo_config(repo, github_account, trusted_actors=None):

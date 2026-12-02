@@ -15,6 +15,7 @@ from robert_agent.configuration import command as validate_config
 from robert_agent.adapters.github.read import GitHubReadSession
 from tests.support import board_control_integration as fixtures
 from robert_agent.foundation import values
+from robert_agent.foundation.commands import ScopedDeadlineExceeded
 
 
 class NotificationLifecycleTests(unittest.TestCase):
@@ -132,6 +133,70 @@ class NotificationLifecycleTests(unittest.TestCase):
                 ]
             )
         ]
+
+    def test_pr_request_is_committed_before_health_checks_exhaust_the_budget(self):
+        fixture = self.fixture("pull_request")
+        config = validate_config.validate_config(fixture.config_path, skip_external=True)
+        repo = config["repos"][0]
+        repo["pr_automation"]["conflict"]["enabled"] = True
+        with closing(sqlite3.connect(fixture.db_path)) as conn, conn:
+            conn.execute("UPDATE workstreams SET origin_workstream_id=workstream_id")
+        session = GitHubReadSession(
+            fixture.db_path, account="robot", runner=self.remote("pull_request", self.comments(), [])
+        )
+        session.search_allowed = False
+        hints = [
+            {
+                "repo_full_name": repo["full_name"],
+                "id": "thread",
+                "number": 1,
+                "source_type": "pull_request",
+                "event_type": "notification",
+                "notification_reason": "mention",
+                "event_at": "2026-10-31T10:00:00Z",
+            }
+        ]
+        with (
+            patch.object(
+                synchronization.pr_health, "fetch_pr_snapshot", side_effect=ScopedDeadlineExceeded("health", 1)
+            ),
+            self.assertRaises(ScopedDeadlineExceeded),
+        ):
+            synchronization.scan_repo(config, repo, session, hints)
+
+        with closing(sqlite3.connect(fixture.db_path)) as conn:
+            observed = [
+                event["event_fingerprint"]
+                for (encoded,) in conn.execute("SELECT raw_events_json FROM github_scan_batches")
+                for event in json.loads(encoded)
+            ]
+        self.assertIn("comment:22", observed)
+
+    def test_pr_notification_is_committed_even_when_search_times_out(self):
+        fixture = self.fixture("pull_request")
+        config = validate_config.validate_config(fixture.config_path, skip_external=True)
+        repo = config["repos"][0]
+        session = GitHubReadSession(
+            fixture.db_path, account="robot", runner=self.remote("pull_request", self.comments(), [])
+        )
+        hint = {
+            "repo_full_name": repo["full_name"],
+            "id": "thread",
+            "number": 1,
+            "source_type": "pull_request",
+            "event_type": "notification",
+            "notification_reason": "mention",
+            "event_at": "2026-10-31T10:00:00Z",
+        }
+        with (
+            patch.object(session, "search", side_effect=ScopedDeadlineExceeded("search", 1)),
+            self.assertRaises(ScopedDeadlineExceeded),
+        ):
+            synchronization.scan_repo(config, repo, session, [hint])
+
+        with closing(sqlite3.connect(fixture.db_path)) as conn:
+            (encoded,) = conn.execute("SELECT raw_events_json FROM github_scan_batches").fetchone()
+        self.assertIn("comment:22", {event["event_fingerprint"] for event in json.loads(encoded)})
 
     def consume(self, fixture):
         outcome = run_once.run_once(

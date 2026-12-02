@@ -121,6 +121,87 @@ class GitHubScanRemediationTests(unittest.TestCase):
         with closing(sqlite3.connect(config["db_path"])) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM github_scan_batches").fetchone()[0], 1)
 
+    def test_unchanged_prs_share_one_probe_and_refresh_ci_again_when_due(self):
+        from robert_agent.work.application import completion
+
+        _, config, repo_id = self.fixture()
+        repo = config["repos"][0]
+        repo["pr_automation"]["conflict"]["enabled"] = True
+        repo["pr_automation"]["ci"]["enabled"] = True
+        created = "2026-11-07T00:00:00+00:00"
+        with closing(sqlite3.connect(config["db_path"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO workstreams(workstream_id,repo_id,created_at,updated_at) VALUES ('origin',?,?,?)",
+                (repo_id, created, created),
+            )
+            for number in (41, 42):
+                completion._materialize_open_pr_workstream(
+                    conn,
+                    repo_id,
+                    repo["full_name"],
+                    "origin",
+                    {"type": "open_pr", "url": f"https://github.com/{repo['full_name']}/pull/{number}"},
+                    created,
+                )
+
+        clock = 1000
+        head = "first"
+        remote_calls = []
+
+        def runner(args, **kwargs):
+            endpoint = args[2]
+            remote_calls.append(endpoint)
+            signals = {
+                f"pr{number}": {
+                    "state": "OPEN",
+                    "headRefOid": head if number == 41 else "fixed",
+                    "baseRefName": "main",
+                    "baseRef": {"target": {"oid": "base"}},
+                    "updatedAt": created,
+                }
+                for number in (41, 42)
+            }
+            payload = {"data": {"repository": signals}} if endpoint == "graphql" else {"state": "open"}
+            return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+        def scan():
+            session = GitHubReadSession(
+                config["db_path"], account=repo["github_account"], runner=runner, now=lambda: clock
+            )
+            session.search_allowed = False
+            synchronization.scan_repo(config, repo, session, [])
+
+        with (
+            mock.patch.object(
+                synchronization.pr_health,
+                "fetch_pr_snapshot",
+                return_value={"head_sha": "head", "author_login": repo["github_account"]},
+            ) as health,
+            mock.patch.object(synchronization.pr_health, "collect_ci_observations") as ci,
+        ):
+            scan()
+            self.assertEqual({call.args[1] for call in health.call_args_list}, {41, 42})
+            self.assertEqual(ci.call_count, 2)
+            health.reset_mock()
+            ci.reset_mock()
+            remote_calls.clear()
+            clock += 60
+            scan()
+            self.assertEqual(remote_calls, ["graphql"])
+            health.assert_not_called()
+            ci.assert_not_called()
+
+            head = "changed"
+            scan()
+            health.assert_called_once_with(repo["full_name"], 41, runner=mock.ANY)
+            ci.assert_called_once()
+
+            health.reset_mock()
+            clock += 240
+            scan()
+            self.assertEqual({call.args[1] for call in health.call_args_list}, {41, 42})
+            self.assertEqual(ci.call_count, 3)
+
     def test_scan_records_path_selected_workflow_logs_for_repair_replay(self):
         from robert_agent.adapters.github.recording import ReplayRunner
         from robert_agent.work.application import completion

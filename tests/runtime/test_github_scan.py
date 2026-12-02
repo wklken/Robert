@@ -644,6 +644,55 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(second["batch_count"], 2)
         self.assertEqual(completed, ["example/healthy", "example/healthy", "example/backend"])
 
+    def test_spare_time_resumes_a_timed_out_repository_after_other_work(self):
+        import os
+        from tests.support.repository_cycle import RepositoryCycleFixture
+        from robert_agent.foundation.commands import ScopedDeadlineExceeded, run_command
+        import yaml
+
+        fixture = RepositoryCycleFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        config = yaml.safe_load(fixture.config_path.read_text())
+        config["repos"].append({**config["repos"][0], "full_name": "example/quiet"})
+        fixture.config_path.write_text(yaml.safe_dump(config))
+        elapsed = 0.0
+        visited = []
+
+        def read(args, *, timeout):
+            nonlocal elapsed
+            remaining_work = (18 if elapsed == 0 else 5) if args[0] == "example/backend" else 1
+            elapsed += min(remaining_work, timeout)
+            if remaining_work > timeout:
+                raise subprocess.TimeoutExpired(args, timeout)
+            return subprocess.CompletedProcess(args, 0)
+
+        def scan_repo(_config, repo, _session, _hints):
+            name = repo["full_name"]
+            visited.append(name)
+            try:
+                run_command([name], runner=read)
+            except ScopedDeadlineExceeded as exc:
+                raise synchronization._RepositoryScanTimeout(exc, "priority-batch") from exc
+            return name
+
+        session = mock.Mock()
+        session.metrics.return_value = {}
+        session.collect_notifications.return_value = {}
+        session.poll_interval_seconds = None
+        with (
+            mock.patch.dict(os.environ, {"_ROBERT_CONTROL_DEADLINE": "35"}),
+            mock.patch.object(time, "monotonic", side_effect=lambda: elapsed),
+            mock.patch.object(github_read, "GitHubReadSession", return_value=session),
+            mock.patch.object(github_budget, "budget", return_value=True),
+            mock.patch.object(synchronization, "scan_repo", side_effect=scan_repo),
+        ):
+            result = synchronization.scan(fixture.config_path)
+
+        self.assertEqual(visited, ["example/backend", "example/quiet", "example/backend"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["batch_count"], 2)
+
     def test_refresh_completion_preserves_poll_schedule_and_applies_its_retry_gate(self):
         from types import SimpleNamespace
         from tests.support import retention as fixtures
