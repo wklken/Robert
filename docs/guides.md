@@ -214,6 +214,11 @@ routes:
 Missing required skills block before workspace creation. Missing recommended
 skills appear as diagnostics.
 
+Worker prompts give the agent one local search root under its home directory,
+`.agents/skills`. The agent can use its session's skill catalog or find a
+`SKILL.md` under that root by name. Workers can use installed skills as needed,
+and CI remediation still enforces its required skills.
+
 ```bash
 robert doctor --config ~/.config/robert/config.yml --output json
 ```

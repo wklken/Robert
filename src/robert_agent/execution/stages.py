@@ -1180,7 +1180,7 @@ class StageCoordinator:
                 return self.run_phase(stage, worker, prompt_path, validate, input_hash=input_hash)
             raise
 
-    def prompt(self, name, text, *, stage=None):
+    def prompt(self, name, text, *, stage=None, render_previous=None):
         path = Path(self.manifest["artifact_root"]) / name
         if not path.exists():
             path.write_text(text, encoding="utf-8")
@@ -1198,5 +1198,9 @@ class StageCoordinator:
                     if run["stage"] == stage and (run["dispatch"] or {}).get("prompt_path") == str(path)
                 }
             if registered == {hashlib.sha256(existing).hexdigest()}:
+                return path
+            # The workflow can prove a pre-registration file by rendering the
+            # full historical prompt from the same frozen inputs.
+            if not registered and render_previous is not None and existing == render_previous().encode("utf-8"):
                 return path
         raise ValueError("registered phase prompt changed")

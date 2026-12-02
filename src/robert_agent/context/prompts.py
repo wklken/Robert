@@ -29,6 +29,10 @@ _STAGE_VERSIONS = {
         1: "review-address-findings.md",
         2: "review-address-findings-single-round-v2.md",
         3: "review-address-findings-pr-first-v3.md",
+        # The same review policies with the skill discovery guidance added.
+        4: "review-address-findings.md",
+        5: "review-address-findings-single-round-v2.md",
+        6: "review-address-findings-pr-first-v3.md",
     },
 }
 
@@ -121,7 +125,13 @@ def render_prompt(request: PromptInput, *, stage_version: int | None = None) -> 
         _check_item(item, tools=profile.tools)
     if request.guidance and not request.stage.startswith(("task.", "maintenance.")):
         raise ValueError("this stage does not accept worker guidance")
-    if request.stage == "maintenance.repair" and {"runtime", "snapshot", "heartbeat", "skills"} & set(request.guidance):
+    if request.stage == "maintenance.repair" and {
+        "runtime",
+        "snapshot",
+        "heartbeat",
+        "skill-discovery",
+        "skills",
+    } & set(request.guidance):
         raise ValueError("restricted repair cannot receive host runtime or skill instructions")
     if not profile.tools and request.authority.get("tools"):
         raise ValueError("no-tools stage cannot receive tool capabilities")
@@ -147,7 +157,10 @@ def render_prompt(request: PromptInput, *, stage_version: int | None = None) -> 
         sections[section].append(content)
     if profile.boundary:
         sections["Boundaries"].insert(0, load(f"stages/{profile.boundary}-boundary.md"))
-    for name in (*profile.guidance, *request.guidance):
+    guidance = profile.guidance
+    if request.stage == "review.address_findings" and stage_version in {1, 2, 3}:
+        guidance = ("receipt-summary",)
+    for name in (*guidance, *request.guidance):
         if name not in GUIDANCE:
             raise ValueError(f"unknown prompt guidance: {name}")
         group, section = GUIDANCE[name]
@@ -159,7 +172,7 @@ def render_prompt(request: PromptInput, *, stage_version: int | None = None) -> 
     else:
         for section, content in _split_sections(load(f"protocols/{protocol}.md")).items():
             sections[section].append(content)
-    address_question = request.stage == "review.address_findings" and stage_version != 2
+    address_question = request.stage == "review.address_findings" and stage_version not in {2, 5}
     if protocol == "helper" or address_question or request.stage in {"vote.prepare", "supervision.decide"}:
         sections["Delivery"].append(load(question_choices.PROMPT_RESOURCE))
     sections["Boundaries"].insert(0, load("common.md"))

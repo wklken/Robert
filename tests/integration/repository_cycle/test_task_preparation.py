@@ -69,8 +69,6 @@ class TaskPreparationTests(RepositoryCycleFixture):
             [
                 "fast-small-pr",
                 "fast-code-path",
-                "fast-add-tests",
-                "fast-test-fix",
                 "fast-preflight",
             ],
         )

@@ -84,6 +84,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["expected_output"], "local_result")
         self.assertEqual(result["allowed_github_actions"], [])
         self.assertFalse(result["needs_worktree"])
+        self.assertEqual(result["recommended_skills"], ["fast-code-path"])
 
     def test_web_bug_fix_still_routes_to_new_pr(self):
         from robert_agent.workflows import routes as route
@@ -109,7 +110,7 @@ class RoutingTests(unittest.TestCase):
         self.assertNotIn("open_pr", result["allowed_github_actions"])
         self.assertEqual(
             result["recommended_skills"],
-            ["fast-code-path", "fast-zoom-out", "fast-verify-review-point"],
+            ["fast-code-path", "fast-verify-review-point"],
         )
 
     def test_statistics_request_with_mention_in_any_position_is_comment_only(self):
@@ -187,8 +188,6 @@ class RoutingTests(unittest.TestCase):
             [
                 "fast-small-pr",
                 "fast-code-path",
-                "fast-add-tests",
-                "fast-test-fix",
                 "fast-preflight",
             ],
         )
@@ -208,9 +207,6 @@ class RoutingTests(unittest.TestCase):
                 "fast-small-pr",
                 "fast-verify-review-point",
                 "fast-code-path",
-                "fast-add-tests",
-                "fast-test-fix",
-                "fast-code-simplify",
                 "fast-preflight",
             ],
         )

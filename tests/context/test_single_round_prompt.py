@@ -31,10 +31,21 @@ class SingleRoundPromptTests(unittest.TestCase):
         self.assertIn("When verification-retry is supplied", prompt.text)
         self.assertIn("every required final gate must pass", prompt.text)
 
+    def test_finding_repair_uses_the_shared_skill_search_root(self):
+        for stage_version in (None, 4, 5, 6):
+            with self.subTest(stage_version=stage_version):
+                prompt = render_prompt(self.request(), stage_version=stage_version).text
+                self.assertEqual(prompt.count(".agents/skills"), 1)
+                self.assertIn("search recursively in `.agents/skills` under the Worker's home directory", prompt)
+                self.assertIn("Keep optional skill lookups separate from independent checks", prompt)
+        for stage_version in (1, 2, 3):
+            with self.subTest(stage_version=stage_version):
+                self.assertNotIn(".agents/skills", render_prompt(self.request(), stage_version=stage_version).text)
+
     def test_historical_resource_keeps_the_frozen_decision_contract(self):
         current = render_prompt(self.request())
         historical = render_prompt(self.request(), stage_version=1)
-        self.assertEqual(historical.text, current.text)
+        self.assertEqual(current.text, render_prompt(self.request(), stage_version=4).text)
         self.assertIn("include a top-level choices list", historical.text)
         self.assertIn("single bounded targeted repair", historical.text)
         self.assertNotIn("single-round-v2.md", str(historical.metadata["resources"]))
