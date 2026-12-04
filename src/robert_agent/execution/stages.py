@@ -1201,6 +1201,10 @@ class StageCoordinator:
                 return path
             # The workflow can prove a pre-registration file by rendering the
             # full historical prompt from the same frozen inputs.
-            if not registered and render_previous is not None and existing == render_previous().encode("utf-8"):
+            if (
+                not registered
+                and render_previous is not None
+                and any(existing == previous.encode("utf-8") for previous in render_previous())
+            ):
                 return path
         raise ValueError("registered phase prompt changed")

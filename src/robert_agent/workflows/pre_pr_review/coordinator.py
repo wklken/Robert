@@ -905,9 +905,9 @@ class Coordinator(ReviewStages):
             input_hash += "-" + generation
         if self.verification_retry:
             input_hash = report_sha + "-" + hashlib.sha256(input_hash.encode()).hexdigest()
-        stage_version, previous_version = 4, 1
+        stage_version, previous_versions = 4, (1,)
         if single_round.enabled(self):
-            stage_version, previous_version = (6, 3) if review_publication.enabled(self.plan) else (5, 2)
+            stage_version, previous_versions = (8, (6, 3)) if review_publication.enabled(self.plan) else (7, (5, 2))
         prompt_input = address_findings_input(
             {**self.manifest, "original_request": self.original_request},
             candidate_path,
@@ -922,7 +922,9 @@ class Coordinator(ReviewStages):
             "address-" + input_hash + ".md",
             render_prompt(prompt_input, stage_version=stage_version).text,
             stage="address_findings",
-            render_previous=lambda: render_prompt(prompt_input, stage_version=previous_version).text,
+            render_previous=lambda: (
+                render_prompt(prompt_input, stage_version=version).text for version in previous_versions
+            ),
         )
         pr_first = review_publication.enabled(self.plan)
         require_choices = pr_first or question_choices.PROMPT_MARKER in prompt.read_text(encoding="utf-8")
