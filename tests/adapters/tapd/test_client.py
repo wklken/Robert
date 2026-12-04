@@ -234,6 +234,14 @@ class TapdCandidateTests(TapdClientFixture):
         self.assertEqual(self.client.get_item(WORKSPACE, "story", STORY).owners, ("alice", "bob"))
         self.assertEqual(self.client.get_item(WORKSPACE, "bug", STORY).owners, ("alice",))
 
+    def test_ticket_creator_uses_story_creator_and_bug_reporter(self):
+        self.responses = [
+            self.detail(creator=" alice ", reporter="other"),
+            self.detail(creator="other", reporter="bob"),
+        ]
+        self.assertEqual(self.client.get_item(WORKSPACE, "story", STORY).creator, "alice")
+        self.assertEqual(self.client.get_item(WORKSPACE, "bug", STORY).creator, "bob")
+
     def test_recent_rejects_missing_created_and_wrong_order(self):
         from datetime import datetime, timezone
 
