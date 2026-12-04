@@ -53,6 +53,7 @@ class TapdItem:
     created: str | None = None
     owners: tuple[str, ...] | None = None
     priority: str | None = None
+    creator: str | None = None
 
 
 def _id(value, code="invalid_input"):
@@ -226,6 +227,7 @@ class TapdClient:
             created=_text(raw, "created"),
             owners=_owners(raw, "owner" if kind == "story" else "current_owner"),
             priority=_text(raw, "priority"),
+            creator=(_text(raw, "creator" if kind == "story" else "reporter") or "").strip() or None,
         )
 
     def recent_items(self, workspace_id, kind, *, since, until, max_pages=10):
