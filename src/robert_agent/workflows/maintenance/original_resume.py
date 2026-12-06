@@ -489,7 +489,7 @@ def _queued(conn, incident, prior):
 
 
 def poll(config, incident_id, *, deployment, now=None):
-    """Process one due canonical or related original under exact deployment proof."""
+    """Authorize new retries under live proof and observe already queued retries independently."""
     current = rules.timestamp(now) if now is not None else datetime.now(timezone.utc)
     if current is None or not isinstance(deployment, dict):
         return {"status": "unavailable"}
@@ -499,13 +499,24 @@ def poll(config, incident_id, *, deployment, now=None):
         with closing(repair._connect(config)) as conn, conn:
             transactions.begin(conn, immediate=True)
             link = _proof(conn, config, incident_id, deployment, current)
-            if not link:
-                return {"status": "deployment_unverified"}
-            row = records.first(queries.due_incident(conn, incident_id, now=current.isoformat()))
+            retry_authorized = link is not None
+            row = records.first(
+                queries.due_incident(conn, incident_id, now=current.isoformat(), queued_only=not retry_authorized)
+            )
             if not row:
+                if not retry_authorized:
+                    return {"status": "deployment_unverified"}
                 return {"status": "pending" if needs_poll(conn, incident_id) else "complete"}
             target = row[0]
             prior = status(conn, target)
+            if not retry_authorized:
+                if not prior.get("wakeup_id"):
+                    return {"status": "deployment_unverified"}
+                request = deployment_workflow.load(conn, prior["deployment_id"]).get("request", {})
+                engineering = repair._state(conn, repair._link_key(incident_id))
+                if not request.get("pr_url") or request.get("revision") != prior["revision"]:
+                    return {"status": "deployment_unverified"}
+                link = {**engineering, "pr_url": request["pr_url"]}
             incident = repair._incident(conn, target)
             try:
                 incident, original_attempt_id = _linked_attempt(conn, target, incident_id, link)
@@ -515,8 +526,8 @@ def poll(config, incident_id, *, deployment, now=None):
                     original_attempt_id=original_attempt_id,
                     lineage_key=incident["lineage_key"],
                     repair_incident_id=incident_id,
-                    deployment_id=deployment["deployment_id"],
-                    revision=deployment["revision"],
+                    deployment_id=deployment["deployment_id"] if retry_authorized else prior["deployment_id"],
+                    revision=deployment["revision"] if retry_authorized else prior["revision"],
                 )
                 if prior.get("wakeup_id"):
                     _queued(conn, incident, prior)

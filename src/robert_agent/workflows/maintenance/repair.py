@@ -1002,7 +1002,7 @@ def _current_host_policy(config, policy, repo):
         ):
             return None
         runtime_identity.read_build_manifest(settings["build_manifest"])
-        return fingerprint if _fingerprint_file(path) == fingerprint else None
+        return (fingerprint, current) if _fingerprint_file(path) == fingerprint else None
     except (OSError, ValueError, RecursionError):
         return None
 
@@ -1092,18 +1092,21 @@ def verify(config, incident_id, *, checkout, runtime=None, now=None, expected_de
             authorized_config = _current_host_policy(config, policy, repo)
             reserved = None
             if authorized_config:
+                config_fingerprint, current_config = authorized_config
                 with closing(_connect(config)) as conn, conn:
                     db_transactions.begin(conn, immediate=True)
                     if not _current_delivery(conn, incident_id, link, delivery, policy["repository"]):
                         return _proposal_status("repair_evidence_changed")
-                    if _fingerprint_file(config["config_path"]) == authorized_config:
+                    if _fingerprint_file(config["config_path"]) != config_fingerprint:
+                        blocked = "deployment_policy_changed"
+                    elif not authorized_repair(conn, delivery["task_id"], current_config, link["repo_id"]):
+                        blocked = "deployment_repair_authority_revoked"
+                    else:
                         if now is None:
                             current = datetime.now(timezone.utc)
                         reserved, blocked = deployment.reserve(conn, request, pin, current)
                         if reserved:
                             _store(conn, proof_key, code, current)
-                    else:
-                        blocked = "deployment_policy_changed"
             else:
                 blocked = "deployment_policy_changed"
             if reserved:

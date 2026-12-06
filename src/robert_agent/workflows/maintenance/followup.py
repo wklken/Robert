@@ -145,7 +145,10 @@ def poll(config, *, now=None, runtime=None):
             finished = datetime.now(timezone.utc) if now is None else current
             verification = outcome.get("verification") or {}
             deployed = verification.get("deployed_verified") or {}
-            if deployed.get("deployment_id") and deployed.get("status") == "verified":
+            if deployed.get("bridge_status") in {"failed", "rolled_back"}:
+                if _finish_deployment(config, key[1], deployed, finished):
+                    outcome["status"] = "deployment_ended"
+            elif deployed.get("deployment_id"):
                 from robert_agent.workflows.maintenance import original_resume
 
                 resume = original_resume.poll(config, key[1], deployment=deployed, now=finished)
@@ -154,9 +157,6 @@ def poll(config, *, now=None, runtime=None):
                     outcome["status"] = "local_followup_complete"
                 elif resume["status"] != "disabled" and outcome["status"] == "verified":
                     outcome["status"] = "verification_pending"
-            elif deployed.get("bridge_status") in {"failed", "rolled_back"}:
-                if _finish_deployment(config, key[1], deployed, finished):
-                    outcome["status"] = "deployment_ended"
             if not _finish(config, key, state, outcome["status"], finished):
                 return repair._proposal_status("repair_evidence_changed", incident_id=key[1])
             return {**outcome, "incident_id": key[1]}

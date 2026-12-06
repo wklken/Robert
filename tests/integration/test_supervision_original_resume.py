@@ -457,3 +457,14 @@ class OriginalResumeTests(PrePRPublicationFixture):
         with database.connect(self.db) as conn:
             [request] = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
             self.assertEqual(request["status"], "canceled")
+
+    def test_registered_retry_expires_after_the_exact_build_is_replaced(self):
+        self.deliver_repair(self.failure())
+        self.assertEqual(self.poll()["status"], "queued")
+        now = datetime.now(timezone.utc) + timedelta(days=2)
+        with patch.object(original_resume.health, "runtime_status", return_value=None):
+            self.assertEqual(self.poll(now=now), {"status": "complete", "outcome": "failed"})
+        self.assertEqual(self.saved()["reason_code"], "original_retry_progress_unverified")
+        with database.connect(self.db) as conn:
+            [request] = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
+            self.assertEqual(request["status"], "canceled")

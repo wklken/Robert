@@ -6,7 +6,7 @@ from robert_agent.persistence import statements
 from robert_agent.persistence.catalog import tables
 
 
-def due_incident(conn, canonical_id, *, now=None):
+def due_incident(conn, canonical_id, *, now=None, queued_only=False):
     link = tables["supervision_checkpoints"].alias("link")
     progress = tables["supervision_checkpoints"].alias("progress")
     stmt = (
@@ -41,6 +41,8 @@ def due_incident(conn, canonical_id, *, now=None):
     if now is not None:
         due = func.json_extract(progress.c.metadata_json, "$.next_check_at")
         stmt = stmt.where(or_(due.is_(None), func.julianday(due) <= func.julianday(now)))
+    if queued_only:
+        stmt = stmt.where(func.json_extract(progress.c.metadata_json, "$.status") == "queued")
     return statements.read(conn, stmt)
 
 

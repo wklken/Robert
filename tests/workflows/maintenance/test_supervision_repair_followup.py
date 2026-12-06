@@ -12,6 +12,7 @@ from unittest.mock import patch
 from tests.support import supervision_repair as fixtures
 from robert_agent.adapters.processes import deployment_bridge, identity as worker_identity
 from robert_agent.configuration import supervision as supervision_config
+from robert_agent.configuration.command import validate_config
 from robert_agent.execution import runtime_state as daemon_state
 from robert_agent.supervision import health as supervision_health
 from robert_agent.workflows.maintenance import followup as supervision_repair_followup
@@ -34,6 +35,11 @@ class RepairFollowupTests(unittest.TestCase):
 
     def delivery(self, revision):
         self.fixture.auto_policy()
+        self.fixture.repo["github_account"] = "bot"
+        self.write_config()
+        normalized = validate_config(self.fixture.config_file, skip_external=True)
+        self.assertTrue(normalized["ok"], normalized.get("safe_error"))
+        self.config["workers"] = normalized["workers"]
         with patch.object(
             supervision_repair,
             "probe_restricted_launcher",
@@ -333,7 +339,6 @@ class RepairFollowupTests(unittest.TestCase):
             self.assertEqual(first["reason_code"], "deployment_bridge_timeout")
             self.assertEqual(first["bridge_status"], "unknown")
             self.assertEqual(first["requested_at"], self.now.isoformat())
-            self.config["supervision"]["repair"]["max_repairs_per_day"] = 4
             self.write_config()
             self.assertEqual(
                 supervision_repair_followup.poll(self.config, now=self.now + timedelta(minutes=4))["status"], "idle"
@@ -416,6 +421,25 @@ class RepairFollowupTests(unittest.TestCase):
         ):
             outcome = supervision_repair_followup.poll(self.config, now=self.now)
         self.assertEqual(outcome["verification"]["deployed_verified"]["reason_code"], "deployment_policy_changed")
+
+    def test_published_repair_cannot_deploy_after_its_worker_is_replaced(self):
+        revision = "a" * 40
+        url = self.publish(self.delivery(revision), revision)
+        self.configure_bridge("raise AssertionError('must not run')\n")
+        path = self.fixture.config_file
+        changed = json.loads(path.read_text())
+        changed["workers"]["repair"]["command"] = [sys.executable, "-c", "raise SystemExit(1)"]
+        path.write_text(json.dumps(changed))
+        with (
+            patch.object(supervision_repair, "_code_proof", return_value={"status": "verified", "revision": revision}),
+            patch.object(supervision_repair, "_clean_revision", return_value=True),
+            patch.object(supervision_repair, "_github", return_value=self.confirmed_remote(revision, url)),
+            patch.object(deployment_bridge, "submit", side_effect=AssertionError("revoked")),
+        ):
+            outcome = supervision_repair_followup.poll(self.config, now=self.now)
+        self.assertEqual(
+            outcome["verification"]["deployed_verified"]["reason_code"], "deployment_repair_authority_revoked"
+        )
 
     def test_merged_repair_requests_deployment_only_without_a_verified_live_fix(self):
         revision = "a" * 40
