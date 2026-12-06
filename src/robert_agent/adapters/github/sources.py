@@ -1,22 +1,32 @@
 """Observe issue/PR state without scheduling or mutating local tasks."""
 
+import time
+
 from robert_agent.adapters.github import client as github_client
+from robert_agent.foundation.commands import ScopedDeadlineExceeded, current_command_deadline, limit_command_deadline
 
 
-def read_pr_signals(repo_full_name, numbers, runner):
-    """Read lightweight PR change signals together, without treating them as safety evidence."""
+def read_pr_signals(repo_full_name, numbers, runner, *, deadline):
+    """Read optional PR change signals, retaining completed groups when the probe times out."""
     owner, name = repo_full_name.split("/", 1)
     identifiers = sorted(set(numbers))
     signals = {}
+    parent_deadline = current_command_deadline()
     for start in range(0, len(identifiers), 40):
         chunk = identifiers[start : start + 40]
         fields = "state updatedAt headRefOid baseRefName baseRef { target { oid } }"
         selections = " ".join(f"pr{number}: pullRequest(number: {number}) {{ {fields} }}" for number in chunk)
         query = f"query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{selections}}}}}"
-        payload = github_client.try_read_json(
-            ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"],
-            runner=runner,
-        )
+        try:
+            with limit_command_deadline(deadline):
+                payload = github_client.try_read_json(
+                    ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"],
+                    runner=runner,
+                )
+        except ScopedDeadlineExceeded:
+            if parent_deadline is not None and time.monotonic() >= parent_deadline:
+                raise
+            break
         data = payload.get("data") if isinstance(payload, dict) else None
         repository = data.get("repository") if isinstance(data, dict) else None
         if isinstance(repository, dict):

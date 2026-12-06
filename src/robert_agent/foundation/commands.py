@@ -43,6 +43,12 @@ def _effective_deadline(owner_deadline):
     return owner_deadline, ControlDeadlineExceeded
 
 
+def current_command_deadline():
+    """Return the earliest active control or scoped deadline."""
+    deadline, _ = _effective_deadline(control_deadline())
+    return deadline
+
+
 def wait_for_command_retry(command, delay):
     """Back off only when the active deadline leaves time for another attempt."""
     deadline, deadline_error = _effective_deadline(control_deadline())
