@@ -67,6 +67,7 @@ _DENIED_ENV_NAMES = {
 REPAIR_ACTIONS = (GitHubActionType.PUSH_EXISTING_PR.value, GitHubActionType.OPEN_PR.value)
 _REPAIR_DEFAULTS: dict[str, object] = {
     "mode": "backlog",
+    "self_repair": False,
     "worker": None,
     "allowed_actions": [],
     "launcher": [],
@@ -138,6 +139,8 @@ def normalize_repair(raw):
         raise ValueError("supervision.repair.repository must be a configured owner/repository")
     if policy["mode"] not in ("backlog", "auto"):
         raise ValueError("supervision.repair.mode must be backlog or auto")
+    if type(policy["self_repair"]) is not bool:
+        raise ValueError("supervision.repair.self_repair must be a boolean")
     worker = policy["worker"]
     if worker is not None and (not isinstance(worker, str) or not worker.strip() or len(worker) > 120):
         raise ValueError("supervision.repair.worker must name one configured command worker")
@@ -158,6 +161,15 @@ def normalize_repair(raw):
         "repository": repository.casefold(),
         "allowed_actions": [action for action in REPAIR_ACTIONS if action in actions],
     }
+
+
+def self_repair_enabled(settings):
+    """Select the explicitly authorized internal-defect lane in decide mode."""
+    return (
+        settings.get("mode") == SupervisionMode.DECIDE
+        and (settings.get("repair") or {}).get("self_repair") is True
+        and settings.get("diagnosis") is not None
+    )
 
 
 def normalize(raw):

@@ -576,6 +576,9 @@
             "null"
           ],
           "properties": {
+            "self_repair": {
+              "type": "boolean"
+            },
             "mode": {
               "enum": [
                 "backlog",

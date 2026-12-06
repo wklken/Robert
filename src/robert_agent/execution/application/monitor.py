@@ -3,7 +3,12 @@
 from robert_agent.foundation.contracts.supervision import DecisionAction
 
 from robert_agent.supervision import decisions as supervision_decisions
-from robert_agent.foundation.contracts.execution import AttemptStatus, MODEL_DECISION_WAIT_STATUS
+from robert_agent.configuration.supervision import self_repair_enabled
+from robert_agent.foundation.contracts.execution import (
+    AttemptStatus,
+    CONTROLLER_FAILURE_STATUS,
+    MODEL_DECISION_WAIT_STATUS,
+)
 
 from robert_agent.persistence.queries import attempts as db_read_attempts
 
@@ -293,7 +298,23 @@ def supervise_running_attempts(
                     },
                 )
                 continue
-        if process_status["status"] == "dead" and allow_recovery:
+        if (
+            process_status["status"] == "dead"
+            and allow_recovery
+            and self_repair_enabled(config_result.get("supervision", {}))
+            and (metadata.get("dispatch") or {}).get("model_coordinator") is True
+            and isinstance(crash := metadata.get("controller_failure"), dict)
+            and not metadata.get("submission_validation")
+            and not received_result
+        ):
+            status = {
+                **process_status,
+                "ok": False,
+                "status": CONTROLLER_FAILURE_STATUS,
+                "terminate": False,
+                "controller_failure": crash,
+            }
+        elif process_status["status"] == "dead" and allow_recovery:
             if not evidence.inspection_due(metadata.get("inspection_retry", {}), run_now):
                 continue
             worktree_row = db_records.first(db_read_attempts.find_worktree_path_by_attempt_id(conn, attempt_id))
@@ -811,7 +832,7 @@ def _supervision_failure_notification_type(status):
         return "worker_result_validation_failed"
     if status == "failed_worker_startup":
         return "worker_startup_failed"
-    if status == "failed_worker_process_exited":
+    if status in {"failed_worker_process_exited", CONTROLLER_FAILURE_STATUS}:
         return "worker_process_exited"
     if status == "failed_transport_retries_exhausted":
         return "worker_transport_retries_exhausted"

@@ -492,6 +492,23 @@ checkout and runtime directory. The launcher must also deny writes to the source
 repository and its common Git directory. Failed verification leaves the proposal
 pending.
 
+To run this maintenance lane alongside model decisions, use supervision
+`mode: decide`, configure the separate advisory `diagnosis` command, and set
+`supervision.repair.self_repair: true`. The default is `false`. With this
+opt-in, a current failed task can enter diagnosis when its native review
+controller recorded an unexpected Python exception at an allowlisted Robert
+code location and the execution monitor confirmed the attempt stopped. The
+attempt must remain the current failure on its workstream. Timeouts, transport
+failure, review validation stops, and failures of maintenance descendants
+provide no such evidence. Older worker logs do not supply a crash receipt.
+
+The diagnostic command receives the bounded crash location, exception class,
+and task and attempt identity. A current `product_defect` diagnosis with
+`repair_task` can enter the same maintenance policy and launcher checks shown
+above. Incidents from the same crash location and source version share a
+maintenance item. The original task stays failed until its own progress can be
+verified.
+
 The probe also checks read access to the controller's GitHub CLI stores
 (`~/.config/gh`, `GH_CONFIG_DIR`, and `XDG_CONFIG_HOME/gh`), Git credential files
 (`~/.git-credentials` and default/XDG `git/credentials`), and `~/.ssh`. Overrides

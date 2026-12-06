@@ -41,7 +41,12 @@ from robert_agent.adapters.notifications import wakeup as wakeup_notifier
 from robert_agent.work.application import commands as work_items
 from robert_agent.adapters.processes import identity as worker_identity
 from robert_agent.configuration.supervision import REPAIR_ACTIONS as ACTIONS
-from robert_agent.configuration.supervision import is_repair_argv, normalize_diagnosis, normalize_repair
+from robert_agent.configuration.supervision import (
+    is_repair_argv,
+    normalize_diagnosis,
+    normalize_repair,
+    self_repair_enabled,
+)
 
 
 ROUTE = "new-pr"
@@ -121,7 +126,7 @@ def _auto_authorization(config, policy, repo):
     except (OSError, ValueError):
         return None
     authority = {
-        "policy": policy,
+        "policy": {key: value for key, value in policy.items() if key != "self_repair" or value},
         "worker_profile": profile,
         "worker_timeout_seconds": worker.get("timeout_seconds"),
         "repository": {key: repo[key] for key in ("full_name", "repo_root", "worktree_root", "default_base_branch")},
@@ -378,7 +383,9 @@ def _incident(conn, incident_id):
     return db_records.first(db_read_supervision_incidents.find_record_by_incident_id(conn, incident_id))
 
 
-def _diagnosis(conn, incident):
+def _diagnosis(conn, incident, *, self_repair):
+    if self_repair:
+        return supervision_diagnose.current_self_repair_diagnosis(conn, incident)
     if not incident or incident["status"] not in _ACTIVE_INCIDENTS:
         return None
     analysis = _state(conn, ("diagnosis", incident["incident_id"], "analysis"))
@@ -392,13 +399,44 @@ def _diagnosis(conn, incident):
     target = supervision_diagnose._target(incident, "incident")
     if _digest(supervision_diagnose._snapshot(conn, target)) != analysis.get("input_generation"):
         return None
-    return output
+    return output, json.loads(incident["metadata_json"]).get("confirmed_root_key")
 
 
 def _repair_ancestor(conn, incident):
     if not incident or incident["scope_type"] != "task":
         return None
     return db_records.first(db_read_origins.find_for_repair_ancestor(conn, incident["scope_id"]))
+
+
+def _related_repair(conn, incident, policy):
+    failure = supervision_diagnose.current_self_repair_failure(conn, incident) if incident else None
+    if failure is None:
+        return None
+    site = failure["controller_failure"]
+    root_key = _digest([policy["repository"], _digest(site)])
+    item = db_records.first(
+        db_read_work_items.find_record_by_creation_idempotency_key(conn, "supervision-repair:" + root_key)
+    )
+    if not item or item["created_by"] != "system:supervisor" or item["canceled_at"] is not None:
+        return None
+    owner = json.loads(item["metadata_json"]).get("supervision_repair") or {}
+    if owner.get("root_key") != root_key or not owner.get("incident_id"):
+        return None
+    link = _state(conn, _link_key(owner["incident_id"]))
+    if (
+        link.get("root_key") != root_key
+        or link.get("controller_failure") != site
+        or link.get("work_item_id") != item["work_item_id"]
+    ):
+        return None
+    return {
+        "status": "related",
+        "repair_incident_id": owner["incident_id"],
+        "root_key": root_key,
+        "work_item_id": item["work_item_id"],
+        "task_id": link["task_id"],
+        "original_attempt_id": failure["attempt_id"],
+    }
 
 
 def _proposal_status(status, **values):
@@ -453,7 +491,9 @@ def _repair_brief(conn, incident_id, diagnosis, base_branch):
 def propose(config, incident_id, *, now=None):
     """Materialize one deduplicated maintenance item; auto start is opt-in."""
     policy = _policy(config)
-    if policy is None:
+    settings = config.get("supervision", {})
+    decide = settings.get("mode") == SupervisionMode.DECIDE
+    if policy is None or (decide and not self_repair_enabled(settings)):
         return _proposal_status("disabled")
     repo = _repo(config, policy)
     if repo is None:
@@ -463,16 +503,18 @@ def propose(config, incident_id, *, now=None):
         with closing(_connect(config, readonly=True)) as conn:
             if not supervision_store.has_schema(conn):
                 return _proposal_status("unavailable")
-            linked = _state(conn, _link_key(incident_id))
+            related_key = ("repair", incident_id, "related")
+            linked = _state(conn, _link_key(incident_id)) or _state(conn, related_key)
             if linked:
                 return _proposal_status(
                     linked["status"], **{key: item for key, item in linked.items() if key != "status"}
                 )
             incident = _incident(conn, incident_id)
             ancestor = _repair_ancestor(conn, incident)
-            if not ancestor and not _diagnosis(conn, incident):
+            related = _related_repair(conn, incident, policy) if decide and not ancestor else None
+            if not ancestor and not related and not _diagnosis(conn, incident, self_repair=decide):
                 return _proposal_status("no_current_repair_diagnosis")
-        authorization = _auto_authorization(config, policy, repo) if not ancestor else None
+        authorization = _auto_authorization(config, policy, repo) if not (ancestor or related) else None
         auto_status = "not_requested" if policy["mode"] == "backlog" else "maintenance_policy_incomplete"
         if authorization:
             root = Path(repo["worktree_root"]).resolve()
@@ -484,7 +526,7 @@ def propose(config, incident_id, *, now=None):
                 authorization = None
         with closing(_connect(config)) as conn, conn:
             db_transactions.begin(conn, immediate=True)
-            linked = _state(conn, _link_key(incident_id))
+            linked = _state(conn, _link_key(incident_id)) or _state(conn, related_key)
             if linked:
                 return _proposal_status(
                     linked["status"], **{key: item for key, item in linked.items() if key != "status"}
@@ -497,9 +539,15 @@ def propose(config, incident_id, *, now=None):
                 if origin:
                     _store(conn, _link_key(ancestor[1]), {**origin, "repair_failure_incident_id": incident_id}, current)
                 return _proposal_status("repair_recursion_blocked", work_item_id=ancestor[0])
-            diagnosis = _diagnosis(conn, incident)
-            if not diagnosis:
+            if decide and (related := _related_repair(conn, incident, policy)):
+                _store(conn, related_key, related, current)
+                return _proposal_status(
+                    related["status"], **{key: value for key, value in related.items() if key != "status"}
+                )
+            recommendation = _diagnosis(conn, incident, self_repair=decide)
+            if not recommendation:
                 return _proposal_status("no_current_repair_diagnosis")
+            diagnosis, root_cause = recommendation
             row = db_records.first(db_read_repos.find_for_propose(conn, policy["repository"]))
             if not row:
                 return _proposal_status("maintenance_repository_unavailable")
@@ -507,7 +555,6 @@ def propose(config, incident_id, *, now=None):
                 fresh = _auto_authorization(config, policy, repo)
                 if not fresh or fresh["policy_digest"] != authorization["policy_digest"]:
                     authorization, auto_status = None, "maintenance_policy_changed"
-            root_cause = json.loads(incident["metadata_json"]).get("confirmed_root_key")
             identity = (
                 root_cause if isinstance(root_cause, str) and re.fullmatch(r"[0-9a-f]{64}", root_cause) else incident_id
             )
@@ -553,6 +600,9 @@ def propose(config, incident_id, *, now=None):
                 "repo_id": row[0],
                 "base_branch": repo["default_base_branch"],
             }
+            if decide:
+                failure = supervision_diagnose.current_self_repair_failure(conn, incident)
+                link.update(repository=policy["repository"], controller_failure=failure["controller_failure"])
             _store(conn, _link_key(incident_id), link, current)
             if is_new:
                 _store(conn, _BUDGET, {"created_at": [*recent, current.isoformat()]}, current)
@@ -565,12 +615,22 @@ def propose(config, incident_id, *, now=None):
 
 def poll(config, *, now=None):
     """Find one active diagnosed incident; callers run this outside the rule tick."""
-    if _policy(config) is None:
+    settings = config.get("supervision", {})
+    decide = settings.get("mode") == SupervisionMode.DECIDE
+    policy = _policy(config)
+    if policy is None or (decide and not self_repair_enabled(settings)):
         return _proposal_status("disabled")
     try:
         with closing(_connect(config, readonly=True)) as conn:
-            rows = db_read_supervision_incidents.find_for_poll(conn)
-            candidate = next((row[0] for row in rows if _diagnosis(conn, _incident(conn, row[0]))), None)
+            rows = db_read_supervision_incidents.find_for_poll(conn, self_repair=decide)
+            candidate = next(
+                (row[0] for row in rows if _diagnosis(conn, _incident(conn, row[0]), self_repair=decide)), None
+            )
+            if decide and candidate is None:
+                siblings = db_read_supervision_incidents.find_self_repair_siblings(conn, policy["repository"])
+                candidate = next(
+                    (row[0] for row in siblings if _related_repair(conn, _incident(conn, row[0]), policy)), None
+                )
         return propose(config, candidate, now=now) if candidate else _proposal_status("idle")
     except (OSError, db_errors.Error, ValueError):
         return _proposal_status("unavailable")
@@ -578,10 +638,10 @@ def poll(config, *, now=None):
 
 def status(config, incident_id):
     with closing(_connect(config, readonly=True)) as conn:
-        link = _state(conn, _link_key(incident_id))
+        link = _state(conn, _link_key(incident_id)) or _state(conn, ("repair", incident_id, "related"))
         if not link:
             return _proposal_status("not_found")
-        verification = _state(conn, ("repair", incident_id, "verification"))
+        verification = _state(conn, ("repair", link.get("repair_incident_id", incident_id), "verification"))
     return _proposal_status(
         link["status"],
         **{key: item for key, item in link.items() if key != "status"},

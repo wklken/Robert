@@ -19,6 +19,7 @@ from robert_agent.delivery.application import submission, validation, audit, rev
 from robert_agent.delivery.lock import task_publication_lock
 from robert_agent.execution import retry, stage_evidence
 from robert_agent.execution.budgets import pipeline_timeout
+from robert_agent.execution.controller_failure import observe_native_crash
 from robert_agent.execution.stages import StageStopped, StageSuperseded, attempt_is_active, terminate_children
 from robert_agent.foundation import question_choices
 from robert_agent.foundation.contracts.execution import ModelRunStatus, ReviewReportMode
@@ -1554,9 +1555,10 @@ def main(argv=None):
     parser.add_argument("--attempt-id", required=True)
     parser.add_argument("--config")
     args = parser.parse_args(argv)
-    coordinator = Coordinator(args.db, args.task_id, args.attempt_id, config_path=args.config)
-    signal.signal(signal.SIGTERM, lambda *_args: coordinator.stopping.set())
-    coordinator.run()
+    with observe_native_crash(args.db, args.task_id, args.attempt_id):
+        coordinator = Coordinator(args.db, args.task_id, args.attempt_id, config_path=args.config)
+        signal.signal(signal.SIGTERM, lambda *_args: coordinator.stopping.set())
+        coordinator.run()
     return 0
 
 
