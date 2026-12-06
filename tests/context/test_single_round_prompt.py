@@ -32,7 +32,7 @@ class SingleRoundPromptTests(unittest.TestCase):
         self.assertIn("every required final gate must pass", prompt.text)
 
     def test_finding_repair_uses_the_shared_skill_search_root(self):
-        for stage_version in (None, 4, 5, 6):
+        for stage_version in (None, 4, 5, 6, 7, 8):
             with self.subTest(stage_version=stage_version):
                 prompt = render_prompt(self.request(), stage_version=stage_version).text
                 self.assertEqual(prompt.count(".agents/skills"), 1)

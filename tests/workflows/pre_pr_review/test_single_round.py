@@ -1,6 +1,5 @@
 """A durable single-round policy delivers once with auditable unresolved findings."""
 
-from dataclasses import replace
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -76,15 +75,20 @@ class SingleRoundReviewTests(PrePRReviewFixture):
         self.assertEqual(self.launches["verify_final"], 0)
 
     def test_upgrade_resumes_an_unregistered_prompt_from_before_skill_discovery(self):
+        self.resume_unregistered_prompt(2, expect_skill_discovery=False)
+
+    def test_upgrade_resumes_an_unregistered_prompt_from_before_final_gate_guidance(self):
+        self.resume_unregistered_prompt(5, expect_skill_discovery=True)
+
+    def resume_unregistered_prompt(self, version, *, expect_skill_discovery):
         driver = self.single()
         self.with_finding = True
         run_phase = driver.run_phase
-        old_profile = replace(prompts.STAGES["review.address_findings"], guidance=("receipt-summary",))
         saved = []
 
         def previous_render(request, **kwargs):
             if request.stage == "review.address_findings":
-                request = replace(request, guidance=())
+                kwargs["stage_version"] = version
             return prompts.render_prompt(request, **kwargs)
 
         def interrupt_before_registration(stage, worker, prompt, validate, **kwargs):
@@ -94,7 +98,6 @@ class SingleRoundReviewTests(PrePRReviewFixture):
             return run_phase(stage, worker, prompt, validate, **kwargs)
 
         with (
-            patch.dict(prompts.STAGES, {"review.address_findings": old_profile}),
             patch.object(coordinator, "render_prompt", side_effect=previous_render),
             patch.object(driver, "run_phase", side_effect=interrupt_before_registration),
             self.assertRaisesRegex(InterruptedError, "stop before registering repair prompt"),
@@ -102,7 +105,8 @@ class SingleRoundReviewTests(PrePRReviewFixture):
             driver.run()
 
         previous_bytes = saved[0].read_bytes()
-        self.assertNotIn(b".agents/skills", previous_bytes)
+        self.assertEqual(b".agents/skills" in previous_bytes, expect_skill_discovery)
+        self.assertNotIn(b"Do not copy intermediate failures", previous_bytes)
         with database.connect(self.db) as conn:
             self.assertFalse(any(run["stage"] == "address_findings" for run in store.runs(conn, driver.round_id)))
         saved[0].write_bytes(previous_bytes + b"unexpected change\n")
