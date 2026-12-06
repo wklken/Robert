@@ -306,6 +306,24 @@ class TapdClient:
         if result.get("success") is not True or result.get("id") != external_id:
             raise TapdError("invalid_response", effect_unknown=True)
 
+    def create_reflection_bug(self, workspace_id, title, body):
+        result = self._request(workspace_id, ["bug", "create", "--title=" + title], payload=body.encode("utf-8"))
+        if result.get("success") is not True:
+            raise TapdError("invalid_response", effect_unknown=True)
+        return _id(result.get("id"), "invalid_response")
+
+    def find_reflection_bugs(self, workspace_id, marker):
+        rows = self._pages(workspace_id, ["bug", "list", "--title=" + marker], page_size=PAGE_LIMIT, max_pages=3)
+        matches = []
+        for page in rows:
+            for raw in page:
+                if not isinstance(raw, dict):
+                    raise TapdError("invalid_response")
+                ticket = self.get_item(workspace_id, "bug", _id(raw.get("id"), "invalid_response"))
+                if marker in ticket.title and marker in ticket.description:
+                    matches.append(ticket)
+        return matches
+
     def add_comment(self, workspace_id, kind, external_id, body):
         """Return the acknowledged comment ID; callers confirm the effect by reading it back."""
         entry_type = _ENTRY_TYPES.get(kind)

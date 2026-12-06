@@ -40,18 +40,38 @@ def _current_query(repo_ids):
     return query
 
 
+def _provider():
+    return func.json_extract(tables["proposal_revisions"].c.source_json, "$.provider")
+
+
 def _recommendable():
     feasibility = func.json_extract(tables["proposal_revisions"].c.report_json, "$.feasibility")
     return or_(feasibility.is_(None), feasibility.in_(("ready", "investigate")))
 
 
-def current(conn, *, proposal_id=None, status=None, repo_ids=None, limit=100, offset=0, ranked=False):
+def current(
+    conn,
+    *,
+    proposal_id=None,
+    status=None,
+    repo_ids=None,
+    limit=100,
+    offset=0,
+    ranked=False,
+    include_restricted=True,
+    include_reflections=True,
+):
     proposal, revision = tables["proposals"], tables["proposal_revisions"]
     query = _current_query(repo_ids)
     if proposal_id is not None:
         query = query.where(proposal.c.proposal_id == proposal_id)
     if status is not None:
         query = query.where(proposal.c.status == status)
+    if not include_restricted:
+        risk = func.json_extract(revision.c.source_json, "$.risk")
+        query = query.where(or_(func.coalesce(_provider(), "") != "reflection", risk == "ordinary"))
+    if not include_reflections:
+        query = query.where(func.coalesce(_provider(), "") != "reflection")
     if ranked:
         recommendation = func.json_extract(revision.c.report_json, "$.recommendation")
         query = query.where(_recommendable())
@@ -82,9 +102,38 @@ def daily_candidates(conn):
             revision,
             (revision.c.proposal_id == proposal.c.proposal_id) & (revision.c.revision == proposal.c.revision),
         )
-        .where(proposal.c.status.in_(("pending", "blocked")))
+        .where(proposal.c.status.in_(("pending", "blocked")), _provider().in_(("github", "tapd")))
     )
     return [dict(row) for row in statements.read(conn, query)]
+
+
+def reflection_targets(conn, repo_id):
+    proposal = tables["proposals"]
+    query = (
+        _current_query([repo_id])
+        .where(_provider().in_(("github", "tapd")), proposal.c.status.in_(("pending", "held", "blocked")))
+        .order_by(proposal.c.updated_at.desc())
+        .limit(30)
+    )
+    return [dict(item) for item in statements.read(conn, query)]
+
+
+def reflection_pending_publication(conn, repo_id):
+    proposal = tables["proposals"]
+    scans = tables["proposal_scans"]
+    ticket = scans.c.slot == "reflection-ticket:" + proposal.c.proposal_id
+    state = select(func.json_extract(scans.c.result_json, "$.status")).where(ticket).scalar_subquery()
+    query = (
+        _current_query([repo_id])
+        .with_only_columns(proposal.c.proposal_id)
+        .where(
+            _provider() == "reflection",
+            or_(state.in_(("creating", "uncertain")), and_(state.is_(None), proposal.c.status == "pending")),
+        )
+        .order_by(state.is_(None), proposal.c.updated_at.desc())
+        .limit(40)
+    )
+    return [item["proposal_id"] for item in statements.read(conn, query)]
 
 
 def expired_holds(conn, now):

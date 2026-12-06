@@ -16,6 +16,15 @@ PREVIEW_LIMIT = 5
 
 def _view(row):
     source = json_object(row["source_json"])
+    reflective = source.get("provider") == "reflection"
+    report = json_object(row["report_json"])
+    restricted = reflective and source.get("risk") != "ordinary"
+    if restricted:
+        report = {
+            "summary": "这条发现需要在内部安全队列复核。",
+            "feasibility": "ready",
+            "recommendation": report.get("recommendation", "medium"),
+        }
     return {
         **{
             key: row[key]
@@ -35,12 +44,13 @@ def _view(row):
                 "investigation_task_id",
             )
         },
-        "title": source.get("title", ""),
+        "title": "受限的仓库反思提案" if restricted else source.get("title", ""),
         "source_url": source.get("url", ""),
         "provider": source.get("provider", ""),
         "repository": source.get("repository", ""),
         "repository_candidates": [] if source.get("routing_conflict") else source.get("repository_candidates", []),
-        "report": json_object(row["report_json"]),
+        "report": report,
+        **({"reflection": source.get("source_type"), "restricted": restricted} if reflective else {}),
     }
 
 
@@ -82,6 +92,10 @@ def read(db_path, *, status=None, proposal_id=None, repo_ids=None, offset=0, lim
         )
         views = [_view(row) for row in rows]
         if proposal_id is not None and views:
+            if views[0].get("reflection"):
+                row = proposals.scan_result(conn, "reflection-ticket:" + proposal_id)
+                receipt = json_object(row["result_json"]) if row else {}
+                views[0]["ticket"] = {key: receipt[key] for key in ("status", "url") if key in receipt}
             views[0]["decisions"] = [
                 {key: decision[key] for key in ("revision", "action", "actor", "reason", "created_at")}
                 for decision in proposals.decision_history(conn, proposal_id)

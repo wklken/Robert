@@ -88,3 +88,48 @@ TAPD CLI 的标签和状态更新缺少原子条件写接口，检查与写入�
 ## 兼容内嵌扫描
 
 现有配置可以继续使用 `github_repositories` 和 `github_assignees` 指定扫描范围，并通过 `model` 指定 gateway 模型。`schedule.enabled` 默认关闭，原有 daemon 扫描在上海时间 09:00 后的空闲机会运行，每轮最多评估六项。启用独立每日推荐时，使用前面的完整调度配置。
+
+## 仓库反思与架构审查
+
+在现有 `proposer.schedule.enabled` 下增加 `proposer.reflection`。两个任务由同一个
+`robert cron` 调度，分别保存每个仓库的运行时间和进度。审查使用默认分支的固定 commit，
+读取受限的代码片段和近期合入 PR 信息。结果进入现有提案列表和推荐排序。
+
+```yaml
+proposer:
+  # 沿用现有 enabled、schedule 和 gateway_metadata。
+  reflection:
+    example/gateway:
+      recent_reflection:
+        time: "07:00"
+        interval_days: 1
+        commit_limit: 6
+      architecture_review:
+        time: "06:00"
+        interval_days: 7
+        modules: [src/control, src/runtime]
+      release_repositories: [example/dependency]
+      news_feeds: [https://example.org/blog/feed.xml]
+      auto_github: false
+```
+
+首次近期反思取最近七天的有限提交，后续沿默认分支的 first-parent 游标增量处理。
+架构审查轮换模块和文件，结合仓库约定、相邻模块信息，提出分层、领域职责和性能方面的改进建议。
+发布说明和新闻用作依赖升级建议或已有提案的提级依据。提级合并回原提案，影响 Robert 推荐排序。
+
+普通发现可在 Web 接受、延期或放弃。接受仅记录分诊决定。开启 `auto_github` 后，
+具备已合入 PR 和当前代码证据的普通回归，可经独立公开内容审查后建 GitHub Issue。
+创建回执关联回原提案。结果未知时只查询远端，不重发建单请求。架构、性能和升级建议
+留待人工判断。每日推荐摘要排除受限发现，Web 对受限发现只显示占位信息和已确认的内部工单链接。
+
+配置 `security_tapd_project: tapd.example.com/20001234` 可让确认的安全发现在该项目创建缺陷。
+操作者应确认该项目的可见范围符合安全分诊要求。它必须是已经配置的专用 TAPD 项目，
+并且不能加入普通 Proposer 的 `tapd_projects`。未配置项目或风险仍不确定时，发现保存在本地。
+安全发现的发布目标独立于 GitHub。所有审查调用使用 Proposer 的模型网关及其数据访问边界。
+
+可以立即预演一个已配置的任务，结果只返回数量，不保存提案或创建工单。
+
+```sh
+robert cron --config /path/to/config.yml --reflection recent_reflection --repo example/gateway --dry-run
+robert cron --config /path/to/config.yml --reflection architecture_review --repo example/gateway --dry-run
+```
