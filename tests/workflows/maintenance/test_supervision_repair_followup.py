@@ -187,9 +187,10 @@ class RepairFollowupTests(unittest.TestCase):
     def configure_bridge(self, source):
         self.fixture.repo["github_account"] = "bot"
         bridge = self.fixture.launcher.parent / "bridge.py"
-        bridge.write_text(source)
+        bridge.write_text(f"#!{sys.executable}\n{source}")
+        bridge.chmod(0o700)
         settings = self.config["supervision"]
-        settings["repair"]["deployment_command"] = [sys.executable, str(bridge)]
+        settings["repair"]["deployment_command"] = [str(bridge)]
         sidecar = self.fixture.launcher.parent / "provenance.json"
         manifest = {
             "schema_version": 1,

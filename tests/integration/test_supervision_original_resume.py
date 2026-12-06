@@ -48,9 +48,11 @@ class OriginalResumeTests(PrePRPublicationFixture):
         )
         bridge = self.root / "deployment.py"
         bridge.write_text(
+            f"#!{sys.executable}\n"
             "import json, sys\nrequest = json.load(sys.stdin)\n"
             "print(json.dumps({'deployment_id': request['deployment_id'], 'status': 'applied'}))\n"
         )
+        bridge.chmod(0o700)
         manifest = self.root / "build.json"
         evidence = {
             "schema_version": 1,
@@ -80,7 +82,7 @@ class OriginalResumeTests(PrePRPublicationFixture):
                 "launcher": [sys.executable],
                 "allowed_actions": ["push_existing_pr", "open_pr"],
                 "verification_commands": [[sys.executable, "-c", "pass"]],
-                "deployment_command": [sys.executable, str(bridge)],
+                "deployment_command": [str(bridge)],
             },
         }
         self.config_path.write_text(yaml.safe_dump(raw))
