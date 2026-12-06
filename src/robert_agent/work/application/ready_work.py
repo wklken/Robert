@@ -678,6 +678,7 @@ def prepare_github_retrigger_tasks(
             if automatic:
                 db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
             continue
+        original_events = related_events
         task_event = related_events[0]
         candidate_review = pre_pr_review.session(conn, task_id=parent_task_id)
         candidate_context = preparation.pre_pr_retrigger_context(conn, candidate_review, related_events)
@@ -716,8 +717,18 @@ def prepare_github_retrigger_tasks(
             route_result = workflow_routing.effective_route(
                 config_result, repo, task_event, route_id="vote" if "source_type" in saved_review else "review-pr"
             )
+        conn.commit()  # Remote observation and workspace I/O must not hold the SQLite writer.
+        if automatic:
+            from robert_agent.workflows.maintenance.original_resume import observe_preparation, preparation_authority
+
+            authority, observed = observe_preparation(
+                conn, config_result, automatic, wakeup_id, run_now, original_events
+            )
+            if authority != "authorized":
+                if authority == "rejected":
+                    db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
+                continue
         try:
-            conn.commit()  # External Git I/O must not retain the SQLite writer lock.
             worktree_result = (
                 preparation.prepare_pre_pr_retrigger_worktree(repo, candidate_review, task_event, route_result, dry_run)
                 if candidate_context
@@ -729,11 +740,9 @@ def prepare_github_retrigger_tasks(
             _record_retrigger_preparation_failure(conn, wakeup_id, parent_task_id, workstream_id, exc, run_now)
             continue
         if automatic:
-            from robert_agent.workflows.maintenance.original_resume import preparation_authority
-
             if not conn.in_transaction:
                 db_transactions.begin(conn, immediate=True)
-            authority = preparation_authority(conn, config_result, automatic, wakeup_id, run_now)
+            authority = preparation_authority(conn, config_result, automatic, wakeup_id, run_now, observed)
             if authority != "authorized":
                 if authority == "rejected":
                     db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)

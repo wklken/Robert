@@ -1,5 +1,6 @@
 """A verified host repair resumes one existing native request and closes its incident."""
 
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -307,8 +308,6 @@ class OriginalResumeTests(PrePRPublicationFixture):
         self.assertEqual(self.deployment["status"], "verified", checked)
 
     def verify_environment(self):
-        from contextlib import ExitStack
-
         stack = ExitStack()
         stack.enter_context(
             patch.object(repair, "_code_proof", return_value={"status": "verified", "revision": self.revision})
@@ -317,12 +316,17 @@ class OriginalResumeTests(PrePRPublicationFixture):
         stack.enter_context(patch.object(repair, "_github", return_value=self.remote_repair))
         return stack
 
+    def original_remote(self, state="open"):
+        stack = ExitStack()
+        source = stack.enter_context(
+            patch.object(original_resume.github, "try_read_json", return_value={"number": 42, "state": state})
+        )
+        stack.enter_context(patch.object(Publication, "_run", side_effect=self.remote))
+        return stack, source
+
     def poll(self, **kwargs):
-        with (
-            patch.object(original_resume.github, "try_read_json", return_value={"number": 42, "state": "open"}),
-            patch.object(Publication, "_run", side_effect=self.remote),
-            patch.object(attempt, "dispatch_status", return_value={"status": "dead"}),
-        ):
+        fixture, _ = self.original_remote()
+        with fixture, patch.object(attempt, "dispatch_status", return_value={"status": "dead"}):
             return original_resume.poll(self.config, self.incident_id, deployment=self.deployment, **kwargs)
 
     def saved(self):
@@ -347,10 +351,14 @@ class OriginalResumeTests(PrePRPublicationFixture):
                 wakeups[0]["metadata"]["supervision_repair_resume"]["deployment_id"], self.deployment["deployment_id"]
             )
         prepare = preparation.prepare_pre_pr_retrigger_worktree
-        with patch.object(
-            preparation,
-            "prepare_pre_pr_retrigger_worktree",
-            side_effect=lambda repo, review, event, route, dry_run: prepare(repo, review, event, route, False),
+        fixture, _ = self.original_remote()
+        with (
+            fixture,
+            patch.object(
+                preparation,
+                "prepare_pre_pr_retrigger_worktree",
+                side_effect=lambda repo, review, event, route, dry_run: prepare(repo, review, event, route, False),
+            ),
         ):
             self.cycle([])
         with database.connect(self.db) as conn:
@@ -468,3 +476,49 @@ class OriginalResumeTests(PrePRPublicationFixture):
         with database.connect(self.db) as conn:
             [request] = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
             self.assertEqual(request["status"], "canceled")
+
+    def test_queued_retry_reobserves_source_and_effects_before_workspace_io(self):
+        self.deliver_repair(self.failure())
+        self.assertEqual(self.poll()["status"], "queued")
+
+        runtime_path = health.runtime_dir(self.config) / "daemon.json"
+        health.atomic_json(runtime_path, {**self.runtime, "source_revision": "e" * 40})
+        fixture, live_source = self.original_remote()
+        with fixture, patch.object(preparation, "prepare_pre_pr_retrigger_worktree") as prepare:
+            self.cycle([])
+            live_source.assert_not_called()
+            prepare.assert_not_called()
+
+            health.atomic_json(runtime_path, self.runtime)
+            self.remote.pr["body"] = "Edited after queuing"
+            self.cycle([])
+            live_source.assert_called_once()
+            prepare.assert_not_called()
+            with database.connect(self.db) as conn:
+                [request] = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
+                self.assertEqual(request["status"], "pending")
+
+            live_source.return_value = {"number": 42, "state": "closed"}
+            self.cycle([])
+            prepare.assert_not_called()
+        with database.connect(self.db) as conn:
+            [request] = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
+            self.assertEqual(request["status"], "canceled")
+            child = conn.execute("SELECT task_id FROM tasks WHERE parent_task_id=?", (self.driver.task_id,)).fetchone()
+            self.assertIsNone(child)
+
+    def test_queued_retry_rejects_source_generation_change_during_workspace_io(self):
+        self.deliver_repair(self.failure())
+        self.assertEqual(self.poll()["status"], "queued")
+
+        def change_source(*_args):
+            with database.connect(self.db) as conn:
+                conn.execute("UPDATE github_sources SET source_updated_at='2026-12-06T00:00:00+00:00'")
+            return {"ok": True}
+
+        fixture, _ = self.original_remote()
+        with fixture, patch.object(preparation, "prepare_pre_pr_retrigger_worktree", side_effect=change_source):
+            self.cycle([])
+        with database.connect(self.db) as conn:
+            child = conn.execute("SELECT task_id FROM tasks WHERE parent_task_id=?", (self.driver.task_id,)).fetchone()
+            self.assertIsNone(child)

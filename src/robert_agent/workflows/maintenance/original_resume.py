@@ -223,6 +223,16 @@ def _snapshot(conn, task, repo, config):
     return previous, native
 
 
+def _observe_original(task, previous, native, worktree_path):
+    event = (previous or native)["request"]["event"]
+    with limit_command_deadline(time.monotonic() + 15):
+        _source_observation(task, event)
+        if previous and not review_publication.reconcile_initial_retry(
+            previous["request"].get("review_publication") or {}, worktree_path
+        ):
+            raise _ResumeConflict("original_publication_unreconciled", "pending")
+
+
 def _settled_actions(conn, task_id):
     actions = supervision_retirement.publications(conn, task_id)
     if len(actions) > 100 or any(
@@ -255,14 +265,8 @@ class _Recovery:
             raise _ResumeConflict("original_task_superseded")
         repo = _original_repo(current, task)
         previous, native = _snapshot(conn, task, repo, current)
-        event = (previous or native)["request"]["event"]
-        with limit_command_deadline(time.monotonic() + 15):
-            _source_observation(task, event)
-            if previous:
-                publication = previous["request"].get("review_publication") or {}
-                attempt = records.first(attempts.find_for_latest_attempt(conn, self.task_id))
-                if not review_publication.reconcile_initial_retry(publication, attempt[3] if attempt else None):
-                    raise _ResumeConflict("original_publication_unreconciled", "pending")
+        attempt = records.first(attempts.find_for_latest_attempt(conn, self.task_id)) if previous else None
+        _observe_original(task, previous, native, attempt["worktree_path"] if attempt else None)
         return task, previous, native
 
     def authorize(self, conn, _row, observed):
@@ -358,50 +362,96 @@ def _original_repo(config, task):
     return repo
 
 
-def preparation_authority(conn, config, provenance, wakeup_id, now):
-    """Fence the existing retrigger again after workspace I/O and before task creation."""
+@dataclass(frozen=True)
+class _PreparationSnapshot:
+    deployment: dict
+    task: records.Record
+    previous: dict | None
+    native: dict | None
+    worktree_path: str | None
+    events: list
+
+
+def _preparation_snapshot(conn, config, provenance, wakeup_id, now):
     config = fresh_config(config, config.get("db_path") if config else None)
     if not _enabled(config):
-        return "rejected"
+        raise _ResumeConflict("original_resume_policy_changed")
     canonical_id, incident_id = provenance["repair_incident_id"], provenance["original_incident_id"]
     saved = status(conn, incident_id)
-    if saved.get("status") != "queued" or saved.get("wakeup_id") != wakeup_id:
-        return "rejected"
-    for key in (
-        "original_task_id",
-        "original_attempt_id",
-        "lineage_key",
-        "request_digest",
-        "revision",
-        "deployment_id",
+    queued = records.first(queries.wakeup_state(conn, wakeup_id))
+    if (
+        saved.get("status") != "queued"
+        or saved.get("wakeup_id") != wakeup_id
+        or not queued
+        or queued["status"] != WakeupStatus.PENDING
+        or wakeup.self_repair_retrigger(json.loads(queued["metadata_json"])) != provenance
     ):
-        if saved.get(key) != provenance.get(key):
-            return "rejected"
+        raise _ResumeConflict("original_retry_request_changed")
+    if any(
+        saved.get(key) != provenance.get(key)
+        for key in (
+            "original_task_id",
+            "original_attempt_id",
+            "lineage_key",
+            "request_digest",
+            "revision",
+            "deployment_id",
+        )
+    ):
+        raise _ResumeConflict("original_retry_request_changed")
     deployment = repair._state(conn, ("repair", canonical_id, "verification")).get("deployed_verified", {})
     if any(provenance[key] != deployment.get(key) for key in ("revision", "deployment_id")):
-        return "pending"
+        raise _ResumeConflict("original_deployment_unverified", "pending")
     link = _proof(conn, config, canonical_id, deployment, rules.timestamp(now))
     if not link:
-        return "pending"
+        raise _ResumeConflict("original_deployment_unverified", "pending")
+    incident, attempt_id = _linked_attempt(conn, incident_id, canonical_id, link)
+    task = _task_source(conn, provenance["original_task_id"])
+    failure = diagnosis.current_self_repair_failure(conn, incident)
+    if (
+        not failure
+        or failure["attempt_id"] != attempt_id
+        or incident["scope_id"] != task["task_id"]
+        or incident["status"] not in repair._ACTIVE_INCIDENTS
+        or task["source_updated_at"] != provenance["source_updated_at"]
+    ):
+        raise _ResumeConflict("original_retry_request_changed")
+    previous, native = _snapshot(conn, task, _original_repo(config, task), config)
+    if repair._digest((previous or native)["request"]) != provenance["request_digest"]:
+        raise _ResumeConflict("original_retry_request_changed")
+    _settled_actions(conn, task["task_id"])
+    worktree = records.first(attempts.find_worktree_path_by_attempt_id(conn, attempt_id)) if previous else None
+    return _PreparationSnapshot(
+        deployment,
+        task,
+        previous,
+        native,
+        worktree[0] if worktree else None,
+        work_queries.failed_parent_context_events(conn, task["task_id"]),
+    )
+
+
+def observe_preparation(conn, config, provenance, wakeup_id, now, related_events):
+    """Re-observe the source and draft before touching the workspace."""
+    if conn.in_transaction:
+        raise ValueError("Original retry observation requires no active transaction")
     try:
-        incident, attempt_id = _linked_attempt(conn, incident_id, canonical_id, link)
-        task = _task_source(conn, provenance["original_task_id"])
-        failure = diagnosis.current_self_repair_failure(conn, incident)
-        if (
-            not failure
-            or failure["attempt_id"] != attempt_id
-            or incident["scope_id"] != task["task_id"]
-            or incident["status"] not in repair._ACTIVE_INCIDENTS
-            or task["source_updated_at"] != provenance["source_updated_at"]
-        ):
-            return "rejected"
-        previous, native = _snapshot(conn, task, _original_repo(config, task), config)
-        if repair._digest((previous or native)["request"]) != provenance["request_digest"]:
-            return "rejected"
-        _settled_actions(conn, task["task_id"])
+        observed = _preparation_snapshot(conn, config, provenance, wakeup_id, now)
+        if observed.events != related_events:
+            return "pending", None
+        _observe_original(observed.task, observed.previous, observed.native, observed.worktree_path)
+    except _ResumeConflict as exc:
+        return ("pending" if exc.status == "pending" else "rejected"), None
+    return "authorized", observed
+
+
+def preparation_authority(conn, config, provenance, wakeup_id, now, observed):
+    """Fence the same deployment and original generation in the writer transaction."""
+    try:
+        current = _preparation_snapshot(conn, config, provenance, wakeup_id, now)
     except _ResumeConflict as exc:
         return "pending" if exc.status == "pending" else "rejected"
-    return "authorized"
+    return "authorized" if current == observed else "pending"
 
 
 def _finish(conn, scope, incident, link, prior, outcome, reason, now, *, evidence=None):
