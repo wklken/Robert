@@ -63,6 +63,47 @@ def has_possible_remote_effect(reservation):
     return bool(reservation) and any(reservation.get(key) for key in ("attempts", "initial_push", "pr"))
 
 
+def reconcile_initial_retry(reservation, worktree_path, *, runner=None):
+    """Observe the initial push and draft before reusing the exact review journal."""
+    if not has_possible_remote_effect(reservation):
+        return True
+    if set(reservation.get("attempts", {})) - {"initial_push", "create_pr"}:
+        return False
+    if any(key in reservation for key in ("final_intent", "final_push", "report", "completion")):
+        return False
+    if not worktree_path:
+        return False
+    scope = {**reservation["authority"], "worktree_path": worktree_path}
+    publication = Publication(None, None, None, None, check_active=None, config_path=None, runner=runner)
+    publication.current = reservation
+    try:
+        head_repo, remote = publication._bind_remote(scope)
+        if head_repo != reservation["head_repo"]:
+            return False
+        observed = publication._observe_branch(scope, remote)
+        candidate = reservation["candidate_sha"]
+        if observed not in (None, candidate) or (reservation.get("initial_push") and observed != candidate):
+            return False
+        number = publication._find_pull(scope)
+        known = reservation.get("pr")
+        if number is None:
+            return known is None
+        if observed != candidate or (known and number != known["number"]):
+            return False
+        pull = publication._pull(scope, number, expected_heads=(candidate,))
+        return pull["draft"] is True and pull["title"] == reservation["title"] and pull["body"] == reservation["body"]
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        StageStopped,
+        TransientPublicationError,
+        subprocess.SubprocessError,
+    ):
+        return False
+
+
 class Publication:
     def __init__(self, db_path, round_id, task_id, attempt_id, *, check_active, config_path, runner=None):
         self.db_path, self.round_id, self.task_id, self.attempt_id = db_path, round_id, task_id, attempt_id

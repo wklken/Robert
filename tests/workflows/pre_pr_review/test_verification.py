@@ -34,6 +34,21 @@ class FinalVerificationTests(ReviewWorkspaceFixture):
         self.assertEqual(artifact["head"], self.head)
         self.assertTrue(all(len(path.name.encode()) <= 255 for path in self.root.iterdir()))
 
+    def test_retry_launch_uses_fresh_final_gates_for_both_single_round_policies(self):
+        for publication_mode in (None, "pr_first_v1"):
+            with self.subTest(publication_mode=publication_mode):
+                self.driver.plan.update(
+                    review_policy="single_review_single_repair", review_publication=publication_mode
+                )
+                self.driver.request["plan"] = self.driver.plan
+                retry = {"input_sha256": "b" * 64, "handoff_sha256": "c" * 64}
+                with patch.object(coordinator.verification_retry, "inputs", return_value=retry):
+                    self.assertEqual(self.address()["head"], self.head)
+                prompt = next(self.root.glob("address-*.md")).read_text()
+                self.assertIn("Keep superseded failed executions in the sealed handoff or command records", prompt)
+                self.assertIn("Do not copy intermediate failures into the final verification list", prompt)
+                self.assertIn("If a required final check still fails, report it as failed", prompt)
+
     def setUp(self):
         super().setUp()
         self.output = self.root / "address-output"

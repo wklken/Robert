@@ -159,6 +159,7 @@ def _tapd_source(config, project, item, terminal):
         terminal,
         setting["tapd_assignees"],
         allow_unbound=scheduled,
+        allow_missing_owner=scheduled,
         todo_states=setting.get("tapd_todo_states", {}).get(item.kind, ()) if scheduled else (),
     )
     if source and scheduled:

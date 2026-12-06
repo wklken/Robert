@@ -2,6 +2,7 @@ from robert_agent.adapters.github import client as github_client
 from tests import support  # noqa: F401
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,10 +10,39 @@ import unittest
 from unittest import mock
 
 from robert_agent.adapters.github import discovery as discover
+from robert_agent.adapters.github.sources import read_pr_signals
+from robert_agent.foundation.commands import limit_command_deadline
 from robert_agent.persistence.schema import database as storage
 
 
 REPO = {"full_name": "example/backend", "github_account": "robert-bot", "trusted_actors": ["wklken"]}
+
+
+class GitHubPRSignalTests(unittest.TestCase):
+    def test_timeout_retains_the_completed_groups_and_stops_probing(self):
+        elapsed = 0
+        timeouts = []
+        signal = {"state": "OPEN", "updatedAt": "2026-12-01T00:00:00Z", "headRefOid": "head"}
+
+        def runner(args, *, timeout, **kwargs):
+            nonlocal elapsed
+            timeouts.append(timeout)
+            if len(timeouts) == 1:
+                elapsed += 2
+                payload = {"data": {"repository": {"pr1": signal}}}
+                return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+            elapsed += timeout
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        with (
+            mock.patch.dict(os.environ, {"_ROBERT_CONTROL_DEADLINE": "60"}),
+            mock.patch("time.monotonic", side_effect=lambda: elapsed),
+            limit_command_deadline(20),
+        ):
+            signals = read_pr_signals(REPO["full_name"], range(1, 82), runner, deadline=5)
+
+        self.assertEqual(timeouts, [5, 3])
+        self.assertEqual(signals, {1: signal})
 
 
 class GitHubReadCacheTests(unittest.TestCase):

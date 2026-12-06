@@ -190,6 +190,26 @@ def find_for_candidate(conn, repository, policy_digest, value_3, value_4):
     )
     table9 = tables["attempts"].alias("attempt")
     table10 = tables["supervision_checkpoints"].alias("followup")
+    related = tables["supervision_checkpoints"].alias("related_repair")
+    related_progress = tables["supervision_checkpoints"].alias("related_original_progress")
+    pending_related = (
+        select(1)
+        .where(
+            related.c.scope_type == "repair",
+            related.c.rule_id == "related",
+            func.json_extract(related.c.metadata_json, "$.repair_incident_id") == table1.c.scope_id,
+            func.json_extract(related.c.metadata_json, "$.status") == "related",
+            ~select(1)
+            .where(
+                related_progress.c.scope_type == "repair",
+                related_progress.c.scope_id == related.c.scope_id,
+                related_progress.c.rule_id == "original_progress",
+                func.json_extract(related_progress.c.metadata_json, "$.status").in_(("verified", "stopped", "failed")),
+            )
+            .exists(),
+        )
+        .exists()
+    )
     query11 = (
         select(
             table1.c["scope_id"].label("incident_id"),
@@ -260,6 +280,12 @@ def find_for_candidate(conn, repository, policy_digest, value_3, value_4):
                     ),
                     func.json_extract(table10.c["metadata_json"], sql_constant("$.policy_digest")).is_not(
                         bindparam("p1")
+                    ),
+                    and_(
+                        func.json_extract(table10.c["metadata_json"], "$.last_status").in_(
+                            ("verified", "local_followup_complete")
+                        ),
+                        pending_related,
                     ),
                 ),
                 or_(

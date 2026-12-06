@@ -22,7 +22,7 @@ from robert_agent.workflows import pr_health
 from robert_agent.persistence.schema import database as storage
 from robert_agent.configuration import command as validate_config
 from robert_agent.foundation.commands import ControlDeadlineExceeded, ScopedDeadlineExceeded
-from robert_agent.foundation.commands import control_deadline, limit_command_deadline
+from robert_agent.foundation.commands import control_deadline, current_command_deadline, limit_command_deadline
 from robert_agent.foundation import tapd_identity
 from robert_agent.foundation.timestamps import utc_timestamp
 from robert_agent.adapters.github import read as github_read
@@ -39,6 +39,7 @@ from robert_agent.work import dependency_merge
 from robert_agent.work import source_policy as source_policy
 
 _PR_RECHECK_SECONDS = 180
+_PR_SIGNAL_MAX_SECONDS = 5
 
 
 class _RepositoryScanTimeout(ScopedDeadlineExceeded):
@@ -73,6 +74,17 @@ def context_digest(repo, known_workstreams, *, config=None):
         os.environ.get("GH_HOST", "github.com"),
     ]
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _pr_signals(repo_name, numbers, session):
+    if len(numbers) < 2:
+        return {}
+    now = time.monotonic()
+    deadline = current_command_deadline()
+    budget = _PR_SIGNAL_MAX_SECONDS if deadline is None else min(_PR_SIGNAL_MAX_SECONDS, (deadline - now) / 4)
+    if budget <= 0:
+        return {}
+    return github_sources.read_pr_signals(repo_name, numbers, session, deadline=now + budget)
 
 
 def scan_repo(config, repo, session, hints):
@@ -255,7 +267,7 @@ def scan_repo(config, repo, session, hints):
             tracked.setdefault(("pull_request", number), False)
         pr_numbers = [number for kind, number in tracked if kind == "pull_request"]
         previous = session.pr_poll_checkpoints(repo["full_name"], pr_numbers) if pr_numbers else {}
-        signals = github_sources.read_pr_signals(repo["full_name"], pr_numbers, session) if len(pr_numbers) > 1 else {}
+        signals = _pr_signals(repo["full_name"], pr_numbers, session)
 
         def last_attempt(entry):
             kind, number = entry[0]
