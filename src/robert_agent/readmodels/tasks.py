@@ -254,18 +254,35 @@ def _summaries(conn, rows, now):
 
 
 def list_tasks(db_path, *, states=(), repo=None, query=None, since=None, latest=False, limit=50, offset=0, now=None):
+    with closing(_connect(db_path)) as conn:
+        return list_tasks_from_connection(
+            conn, states=states, repo=repo, query=query, since=since, latest=latest, limit=limit, offset=offset, now=now
+        )
+
+
+def list_tasks_from_connection(
+    conn, *, states=(), repo=None, repo_ids=None, query=None, since=None, latest=False, limit=50, offset=0, now=None
+):
+    """Read a bounded page in the caller's read snapshot and repository scope."""
     _bounds(limit, offset)
     if set(states) - {state.value for state in TaskLifecycle}:
         raise ValueError("state must be a task lifecycle; use robert task list --help")
     if since and not utc_timestamp(since):
         raise ValueError("since must be an ISO timestamp with timezone, e.g. 2026-11-24T00:00:00+08:00")
     now = now or datetime.now(timezone.utc)
-    with closing(_connect(db_path)) as conn:
-        rows = db_queries.list_tasks(
-            conn, states=states, repo=repo, query=query, since=since, latest=latest, limit=limit, offset=offset
-        )
-        result = _page(_summaries(conn, rows[:limit], now), limit, offset)
-        result["has_more"] = len(rows) > limit
+    rows = db_queries.list_tasks(
+        conn,
+        states=states,
+        repo=repo,
+        repo_ids=repo_ids,
+        query=query,
+        since=since,
+        latest=latest,
+        limit=limit,
+        offset=offset,
+    )
+    result = _page(_summaries(conn, rows[:limit], now), limit, offset)
+    result["has_more"] = len(rows) > limit
     return result | {"checked_at_utc": now.isoformat(), "note": TIMING_NOTE}
 
 

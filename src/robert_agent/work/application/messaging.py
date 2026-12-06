@@ -12,6 +12,8 @@ from robert_agent.persistence.stores import notifications as notification_store
 
 from robert_agent.delivery import messages
 from robert_agent.delivery.lock import task_publication_lock
+from robert_agent.foundation.contracts.work import TaskLifecycle
+from robert_agent.readmodels import tasks as task_views
 from robert_agent.security.redaction import redact_text
 from robert_agent.work import messaging
 from robert_agent.work.messaging_identity import authenticate
@@ -49,6 +51,50 @@ def inbox(config, request):
             if config["messaging"].get("dispatch_enabled")
             else {}
         ),
+    }
+
+
+def list_tasks(config, request):
+    authenticate(config, request)
+    repo = validate_text(request.get("repo", ""), "repo", 256)
+    query = validate_text(request.get("query", ""), "query", 256)
+    state = validate_text(request.get("state", ""), "state", 40)
+    if state and state not in {item.value for item in TaskLifecycle}:
+        raise WorkItemValidationError("Invalid task state.")
+    limit = request.get("limit", 8)
+    offset = request.get("offset", 0)
+    if type(limit) is not int or not 1 <= limit <= 15 or type(offset) is not int or not 0 <= offset <= 10000:
+        raise WorkItemValidationError("Task query requires limit 1..15 and offset 0..10000.")
+    with _connection(config) as conn:
+        transactions.begin(conn)
+        result = task_views.list_tasks_from_connection(
+            conn,
+            repo=repo,
+            repo_ids=messages.allowed_repo_ids(conn, config),
+            query=query,
+            states=(state,) if state else (),
+            latest=not query,
+            limit=limit,
+            offset=offset,
+        )
+    fields = (
+        "task_id",
+        "public_ref",
+        "repo",
+        "title",
+        "lifecycle",
+        "route_id",
+        "source_url",
+        "phase",
+        "waiting_reason",
+        "attention_reason",
+        "updated_at",
+    )
+    return {
+        "ok": True,
+        "items": [{key: item[key] for key in fields} for item in result["items"]],
+        "has_more": result["has_more"],
+        "next_offset": offset + limit if result["has_more"] else None,
     }
 
 

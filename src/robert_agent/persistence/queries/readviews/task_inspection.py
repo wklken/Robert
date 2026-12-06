@@ -15,8 +15,8 @@ ROUND_TABLES = (
 
 
 def _task_selection():
-    tasks, streams, repos, sources, attempts = (
-        tables[name] for name in ("tasks", "workstreams", "repos", "github_sources", "attempts")
+    tasks, streams, repos, sources, attempts, items = (
+        tables[name] for name in ("tasks", "workstreams", "repos", "github_sources", "attempts", "work_items")
     )
     candidate = attempts.alias("candidate")
     latest = (
@@ -33,7 +33,7 @@ def _task_selection():
         streams.c.lifecycle.label("workstream_lifecycle"),
         repos.c.full_name.label("repo"),
         sources.c.source_key,
-        sources.c.title,
+        func.coalesce(sources.c.title, items.c.title).label("title"),
         sources.c.html_url,
         attempts.c.attempt_id,
         attempts.c.attempt_no,
@@ -47,12 +47,15 @@ def _task_selection():
         tasks.join(streams, streams.c.workstream_id == tasks.c.workstream_id)
         .join(repos, repos.c.repo_id == streams.c.repo_id)
         .outerjoin(sources, sources.c.source_id == streams.c.primary_source_id)
+        .outerjoin(items, (items.c.workstream_id == streams.c.workstream_id) & (items.c.repo_id == repos.c.repo_id))
         .outerjoin(attempts, attempts.c.attempt_id == latest)
     )
 
 
-def list_tasks(conn, *, states=(), repo=None, query=None, since=None, latest=False, limit=50, offset=0):
-    tasks, streams, repos, sources = (tables[name] for name in ("tasks", "workstreams", "repos", "github_sources"))
+def list_tasks(conn, *, states=(), repo=None, repo_ids=None, query=None, since=None, latest=False, limit=50, offset=0):
+    tasks, streams, repos, sources, items = (
+        tables[name] for name in ("tasks", "workstreams", "repos", "github_sources", "work_items")
+    )
     selection = _task_selection()
     if latest:
         newer = tasks.alias("newer")
@@ -72,6 +75,8 @@ def list_tasks(conn, *, states=(), repo=None, query=None, since=None, latest=Fal
         selection = selection.where(tasks.c.lifecycle.in_(states))
     if repo:
         selection = selection.where(repos.c.full_name == repo)
+    if repo_ids is not None:
+        selection = selection.where(repos.c.repo_id.in_(repo_ids))
     if since:
         selection = selection.where(func.julianday(tasks.c.created_at) >= func.julianday(since))
     if query:
@@ -85,6 +90,8 @@ def list_tasks(conn, *, states=(), repo=None, query=None, since=None, latest=Fal
                         streams.c.public_ref,
                         sources.c.source_key,
                         sources.c.title,
+                        sources.c.html_url,
+                        items.c.title,
                     )
                 )
             )

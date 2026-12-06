@@ -78,7 +78,8 @@ def _plugin_source():
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { formatReply } from "./replies.js";
-import { handleWeComQuestionCallback, registerWeComQuestionTransport } from "./wecom.js";
+import { handleWeComDispatchConfirmation, handleWeComQuestionCallback, registerWeComQuestionTransport } from "./wecom.js";
+import { registerOperatorTools } from "./operator-tools.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -143,28 +144,44 @@ export default definePluginEntry({
       if (api.pluginConfig?.robertConfig) args.push("--config", api.pluginConfig.robertConfig);
       return runRobert(args, input, rawResult, presentation, api.pluginConfig?.robertExecutable ?? "robert");
     }
+    function dispatchIdentity(ctx) {
+      return identity({
+        channelId: ctx.Surface ?? ctx.Provider, accountId: ctx.AccountId, from: ctx.From,
+        messageThreadId: ctx.MessageThreadId, senderId: ctx.SenderId,
+      });
+    }
+    registerOperatorTools(api, runConfigured);
     registerWeComQuestionTransport(api);
     if (typeof api.on === "function") {
       api.on("reply_dispatch", async (event, host) => {
         const callback = await handleWeComQuestionCallback(event, host, respondCommand.handler);
         if (callback) return callback;
+        const operatorTools = api.pluginConfig?.operatorTools === true;
+        if (operatorTools) {
+          const confirmation = await handleWeComDispatchConfirmation(event, host, async (ctx, request_id) => {
+            const result = await runConfigured(["messages", "dispatch", "--output", "json"],
+              { ...dispatchIdentity(ctx), action: "submit", request_id }, true);
+            if (!result.ok) return { text: result.safe_error, isError: true };
+            const status = result.status === "accepted" ? "Robert 已受理派单。" : "Robert 已提交过这项派单。";
+            return { text: [status, "请求编号：" + result.request_id, result.issue_url].filter(Boolean).join("\\n") };
+          });
+          if (confirmation) return confirmation;
+        }
         if (api.pluginConfig?.contextualReplies !== true) return;
         const ctx = event.ctx;
         if (event.isTailDispatch || !ctx || ctx.CommandAuthorized !== true) return;
         const body = String(ctx.RawBody ?? ctx.CommandBody ?? "").trim();
         if (!body || body.startsWith("/") || event.sendPolicy === "deny"
             || event.suppressUserDelivery || ctx.MediaPaths?.length || ctx.MediaPath) return;
-        const channel = ctx.Surface ?? ctx.Provider;
-        const identity = {
-          protocol: "robert.message.v1", provider: "openclaw", channel,
-          account: ctx.AccountId ?? "", conversation: ctx.From ?? "",
-          thread: String(ctx.MessageThreadId ?? ""), sender_id: ctx.SenderId ?? "",
-        };
+        const quoteBody = String(ctx.ReplyToBody ?? "");
+        if (operatorTools && (ctx.Surface ?? ctx.Provider) === "wecom"
+            && !/(?:^|\\n)Delivery:\\s*\\S+|\\/robert-respond\\s+\\S+\\s+\\d+\\s+reply\\b/.test(quoteBody))
+          return;
         const result = await runConfigured(["messages", "reply", "--output", "json"], {
-          ...identity, message_id: ctx.MessageSidFull ?? ctx.MessageSid ?? "", body,
+          ...dispatchIdentity(ctx), message_id: ctx.MessageSidFull ?? ctx.MessageSid ?? "", body,
           quoted: Boolean(ctx.ReplyToIsQuote || ctx.ReplyToIdFull || ctx.ReplyToId || ctx.ReplyToBody),
           quote_message_id: ctx.ReplyToIdFull ?? ctx.ReplyToId ?? "",
-          quote_body: ctx.ReplyToBody ?? "",
+          quote_body: quoteBody,
         }, true);
         if (result.status === "ignored") return;
         const text = result.ok && result.status === "accepted"
@@ -366,6 +383,8 @@ def write_plugin(plugin_dir, force=False, dry_run=False):
         "name": "Robert OpenClaw Commands",
         "description": "Robert queries and opt-in authenticated operator messaging.",
         "activation": {"onStartup": True},
+        "contracts": {"tools": ["robert_tasks", "robert_inbox", "robert_prepare_task"]},
+        "toolMetadata": {name: {"optional": True} for name in ("robert_tasks", "robert_inbox", "robert_prepare_task")},
         "configSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -373,6 +392,7 @@ def write_plugin(plugin_dir, force=False, dry_run=False):
                 "robertConfig": {"type": "string", "minLength": 1},
                 "robertExecutable": {"type": "string", "minLength": 1},
                 "contextualReplies": {"type": "boolean", "default": False},
+                "operatorTools": {"type": "boolean", "default": False},
             },
         },
     }
@@ -394,6 +414,7 @@ def write_plugin(plugin_dir, force=False, dry_run=False):
         "index.js": _plugin_source(),
         "replies.js": resource("openclaw", "replies.js").read_text(encoding="utf-8"),
         "wecom.js": resource("openclaw", "wecom.js").read_text(encoding="utf-8"),
+        "operator-tools.js": resource("openclaw", "operator-tools.js").read_text(encoding="utf-8"),
     }
     if dry_run:
         return {
