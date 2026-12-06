@@ -476,8 +476,14 @@ def retrigger_failed_github_task(
     context,
     idempotency_key,
     notifier=None,
+    recovery=None,
 ):
+    """Queue the existing retrigger, optionally fenced by trusted automatic recovery."""
     idempotency_key = validate_idempotency_key(idempotency_key)
+    if (recovery is not None) != (
+        context.actor_kind == "system" and context.actor_identity == wakeup.SELF_REPAIR_ACTOR
+    ):
+        raise WorkItemValidationError("invalid recovery actor")
     db_path = Path(db_path).expanduser()
     # Refresh missing source content outside the write transaction. Preserve
     # the original event; the new prompt receives an audited context snapshot.
@@ -498,6 +504,10 @@ def retrigger_failed_github_task(
                 and episode_binding
                 and episode_binding["binding_status"] == BindingStatus.TERMINAL
             )
+            if recovery is not None and (
+                ended_remediation or _decode_json(snapshot["metadata_json"], {}).get("execution_attention")
+            ):
+                raise WorkItemConflictError("automatic retrigger requires an ordinary failed source request")
             if ended_remediation:
                 recovery_snapshot = snapshot["metadata_json"]
                 refreshed_context = work_queries.failed_parent_context_events(reader, task_id)
@@ -572,6 +582,7 @@ def retrigger_failed_github_task(
         from robert_agent.execution import rounds as native_rounds
 
         native_exit = native_rounds.observe_exit(conn, task_id)
+        observed = recovery.observe(conn) if recovery is not None else None
         db_transactions.begin(conn, immediate=True)
         try:
             row = db_records.first(db_read_tasks.find_for_retrigger_failed_github_task_2(conn, task_id))
@@ -579,6 +590,7 @@ def retrigger_failed_github_task(
                 raise WorkItemNotFoundError("task not found")
             from robert_agent.persistence import execution_control as execution_store
 
+            recovery_proof = recovery.authorize(conn, row, observed) if recovery is not None else None
             binding = execution_store.get_binding(conn, "task", task_id)
             attention = _decode_json(row["metadata_json"], {}).get("execution_attention", {})
             cutover_recovery = attention.get("reason_code") == "result_contract_cutover"
@@ -612,7 +624,7 @@ def retrigger_failed_github_task(
                         raise WorkItemConflictError("worker termination must be confirmed before retry")
             from robert_agent.persistence.rounds import pre_pr_review
 
-            if pre_pr_review.session(conn, task_id=task_id) and (
+            if (recovery_proof is not None or pre_pr_review.session(conn, task_id=task_id)) and (
                 not native_exit["all_stopped"] or not native_rounds.exit_observation_current(conn, task_id, native_exit)
             ):
                 raise WorkItemConflictError("Pre-publication review processes must be reconciled before retry")
@@ -705,6 +717,7 @@ def retrigger_failed_github_task(
                     "parent_task_id": task_id,
                     "requested_by": context.actor_identity,
                     "workstream_id": row["workstream_id"],
+                    **({"supervision_repair_resume": recovery_proof} if recovery_proof is not None else {}),
                     **({"refreshed_context": refreshed_context} if refreshed_context is not None else {}),
                     **(
                         {"operator_recovery_event_id": operator_recovery_event_id} if operator_recovery_event_id else {}
@@ -718,6 +731,8 @@ def retrigger_failed_github_task(
                 "task_id": task_id,
                 "wakeup_id": requested["wakeup_id"],
             }
+            if recovery is not None:
+                recovery.record(conn, requested)
             conn.commit()
         except Exception:
             conn.rollback()

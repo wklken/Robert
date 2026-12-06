@@ -51,7 +51,7 @@ from robert_agent.execution import rounds as native_rounds
 from robert_agent.foundation import tapd_identity, values
 from robert_agent.supervision import lineage as supervision_lineage
 from robert_agent.work import queries as work_queries
-from robert_agent.work import source_policy
+from robert_agent.work import source_policy, wakeup
 from robert_agent.work import streams as workstream
 from robert_agent.workflows import pr_remediation as remediation
 from robert_agent.workflows import routes as route
@@ -579,10 +579,13 @@ def create_task_attempt_and_prompt(
     related_events = _prompt_events(event, related_events)
     refreshed_context = None
     operator_recovery_event_id = None
+    automated_retrigger = None
     if retrigger_wakeup_id:
         saved = db_records.first(db_read_wakeups.find_metadata_json_by_wakeup_id(conn, retrigger_wakeup_id))
-        refreshed_context = json.loads(saved[0]).get("refreshed_context") if saved else None
-        operator_recovery_event_id = json.loads(saved[0]).get("operator_recovery_event_id") if saved else None
+        metadata = values.json_object(saved[0]) if saved else {}
+        refreshed_context = metadata.get("refreshed_context")
+        operator_recovery_event_id = metadata.get("operator_recovery_event_id")
+        automated_retrigger = wakeup.self_repair_retrigger(metadata)
     elif parent_task_id and new_request_event is None:
         saved = db_records.first(db_read_tasks.find_metadata_json_by_task_id(conn, parent_task_id))
         refreshed_context = json.loads(saved[0]).get("refreshed_context") if saved else None
@@ -682,6 +685,11 @@ def create_task_attempt_and_prompt(
     prompt_path.write_text(rendered.text if rendered else "", encoding="utf-8")
     task_metadata = {
         **({"trigger_work_item_event_id": operator_recovery_event_id} if operator_recovery_event_id else {}),
+        **(
+            {"supervision_repair_resume": {**automated_retrigger, "wakeup_id": retrigger_wakeup_id}}
+            if automated_retrigger
+            else {}
+        ),
         **(values.json_object(existing[0]) if existing else {}),
         **({supervision_lineage.LINEAGE_FIELD: lineage_key} if lineage_key else {}),
         "review_input_policy": task["review_input_policy"],

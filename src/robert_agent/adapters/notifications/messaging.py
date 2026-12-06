@@ -42,6 +42,7 @@ EVENT_LABELS = {
     "supervision_question": "监督服务需要你回答",
     "supervision_notice": "监督服务通知",
     "supervision_incident": "监督服务发现异常",
+    "supervision_repair_closeout": "监督自修复结果",
     "supervision_decision_unavailable": "监督服务暂时无法作出自动决策",
     "control_plane_failed": "调度服务异常",
     "repository_pipeline_failed": "仓库处理流程异常",
