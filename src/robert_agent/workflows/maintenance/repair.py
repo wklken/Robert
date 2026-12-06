@@ -556,6 +556,9 @@ def _propose(config, incident_id, *, now, self_repair_only):
             if not recommendation:
                 return _proposal_status("no_current_repair_diagnosis")
             diagnosis, root_cause, site = recommendation
+            original = supervision_diagnose.current_self_repair_failure(conn, incident) if site else None
+            if site and not original:
+                return _proposal_status("no_current_repair_diagnosis")
             row = db_records.first(db_read_repos.find_for_propose(conn, policy["repository"]))
             if not row:
                 return _proposal_status("maintenance_repository_unavailable")
@@ -608,8 +611,13 @@ def _propose(config, incident_id, *, now, self_repair_only):
                 "repo_id": row[0],
                 "base_branch": repo["default_base_branch"],
             }
-            if site:
-                link.update(repository=policy["repository"], controller_failure=site)
+            if original:
+                link.update(
+                    repository=policy["repository"],
+                    controller_failure=site,
+                    original_task_id=original["task_id"],
+                    original_attempt_id=original["attempt_id"],
+                )
             _store(conn, _link_key(incident_id), link, current)
             if is_new:
                 _store(conn, _BUDGET, {"created_at": [*recent, current.isoformat()]}, current)

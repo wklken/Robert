@@ -168,6 +168,8 @@ class SupervisionSelfRepairTests(PrePRPublicationFixture):
         ) as probe:
             activation = repair.poll(config)
             self.assertEqual(activation["status"], "activated", activation)
+            self.assertEqual(activation["original_task_id"], driver.task_id)
+            self.assertEqual(activation["original_attempt_id"], driver.attempt_id)
             sibling = repair.poll(config)
             self.assertEqual(sibling["status"], "related", sibling)
             self.assertEqual(sibling["task_id"], activation["task_id"])
