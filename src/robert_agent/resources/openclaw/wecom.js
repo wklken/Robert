@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 // in OpenClaw 2026.10.3-t.8. Read it only; never create or replace channel state.
 const sharedStateKey = Symbol.for("wecom-openclaw-plugin:shared-state:v1");
 const commandPattern = /^\/robert-respond ([ad][A-Za-z0-9_-]{22}):(\d+):([1-5x])$/;
+const draftPattern = /^草稿编号：\s*(dispatch-[a-f0-9]{32})\s*$/m;
+const confirmationPattern = /^确认派单\s+(dispatch-[a-f0-9]{32})$/;
+const dispatchCardPattern = /^robert_(dispatch-[a-f0-9]{32})_[a-f0-9]{12}$/;
 
 function questionCommand(command) {
   if (typeof command !== "string") return;
@@ -45,7 +48,7 @@ function questionCard(params) {
     button_list: buttonList, card_action: { type: 0 } };
 }
 
-async function sendQuestionCard(connection, target, card) {
+async function sendCard(connection, target, card) {
   if (!connection?.isConnected || typeof connection.sendMessage !== "function")
     return { status: "failed" }; // No send was attempted; retry is safe.
   try {
@@ -59,6 +62,42 @@ async function sendQuestionCard(connection, target, card) {
     // that the remote card was absent, so it cannot authorize a duplicate.
     return { status: Number.isInteger(error?.errcode) && error.errcode !== 0 ? "failed" : "unknown" };
   }
+}
+
+export async function sendWeComDispatchDraft(api, identity, draft) {
+  const { account, conversation, thread } = identity;
+  const { request_id: requestId, repo, body } = draft;
+  const text = [
+    "Robert 派单草稿",
+    "确认后将在下列仓库创建 GitHub Issue，Robert 会在该 Issue 交付结果。",
+    "仓库：" + repo,
+    "草稿编号：" + requestId,
+    "",
+    body,
+    "",
+    "请点确认卡，或引用这条草稿回复「确认」。也可以发送「确认派单 " + requestId + "」。",
+  ].join("\n");
+  const card = {
+    card_type: "button_interaction",
+    task_id: "robert_" + requestId + "_" + randomUUID().replaceAll("-", "").slice(0, 12),
+    main_title: { title: "Robert：确认派单", desc: "确认上方草稿并创建 GitHub Issue" },
+    button_list: [{ text: "确认派单", key: requestId, style: 1 }],
+    card_action: { type: 0 },
+  };
+  try {
+    const adapter = await api.runtime.channel.outbound.loadAdapter("wecom");
+    // A confirmation card is useful only after the entire draft was sent.
+    const notice = await adapter?.sendText?.({ cfg: api.config, accountId: account,
+      to: conversation, threadId: thread || undefined, text });
+    if (notice?.messageId) {
+      const connection = globalThis[sharedStateKey]?.wsClientInstances?.get(account);
+      const receipt = await sendCard(connection, conversation.slice("wecom:".length), card);
+      return { text, text_sent: true, card_status: receipt.status };
+    }
+  } catch {
+    // The draft is still durable, and the user can confirm via the chat reply.
+  }
+  return { text_sent: false, card_status: "skipped", text };
 }
 
 export function registerWeComQuestionTransport(api) {
@@ -78,7 +117,7 @@ export function registerWeComQuestionTransport(api) {
       const connection = globalThis[sharedStateKey]?.wsClientInstances?.get(params.account);
       const target = params.target.replace(/^wecom:/i, "").replace(/^group:/i, "");
       if (params.phase === "card") {
-        const result = await sendQuestionCard(connection, target, card);
+        const result = await sendCard(connection, target, card);
         respond(true, { ok: true, mode: "card", messageId: params.messageId, card: result });
         return;
       }
@@ -97,7 +136,7 @@ export function registerWeComQuestionTransport(api) {
         to: params.target, threadId: params.thread || undefined, text });
       if (!notice?.messageId) throw new Error("WeCom did not return a delivery receipt.");
       const result = params.phase === "text" ? { status: "pending" }
-        : await sendQuestionCard(connection, target, card);
+        : await sendCard(connection, target, card);
       respond(true, { ok: true, mode: params.phase === "text" ? "text" : "card",
         messageId: notice.messageId, card: result });
     } catch {
@@ -108,11 +147,48 @@ export function registerWeComQuestionTransport(api) {
   }, { scope: "operator.write" });
 }
 
-export async function handleWeComQuestionCallback(event, host, handler) {
+function operatorContext(event) {
   const ctx = event.ctx;
   if (!ctx || ctx.CommandAuthorized !== true || event.isTailDispatch || event.sendPolicy === "deny"
       || event.suppressUserDelivery || (ctx.Surface ?? ctx.Provider) !== "wecom"
       || ctx.MediaPath || ctx.MediaPaths?.length) return;
+  return ctx;
+}
+
+function finalReply(host, reply, reason) {
+  const queuedFinal = host.dispatcher.sendFinalReply(reply);
+  host.recordProcessed("completed", { reason });
+  host.markIdle("message_completed");
+  return { handled: true, queuedFinal, counts: host.dispatcher.getQueuedCounts() };
+}
+
+export async function handleWeComDispatchConfirmation(event, host, submit) {
+  const ctx = operatorContext(event);
+  if (!ctx) return;
+  const frame = ctx.WeComFrame?.body;
+  let requestId;
+  if (frame?.msgtype === "event") {
+    if (frame.event?.eventtype !== "template_card_event") return;
+    const callback = frame.event.template_card_event;
+    const match = dispatchCardPattern.exec(callback?.task_id);
+    if (!match || match[1] !== callback.event_key) return;
+    requestId = match[1];
+  } else {
+    const body = String(frame?.text?.content ?? ctx.RawBody ?? ctx.CommandBody ?? "").trim();
+    requestId = confirmationPattern.exec(body)?.[1];
+    if (!requestId && body === "确认" && ctx.ReplyToIsQuote === true) {
+      const quote = String(ctx.ReplyToBody ?? "");
+      if (quote.startsWith("Robert 派单草稿\n")) requestId = draftPattern.exec(quote)?.[1];
+    }
+    if (!requestId) return;
+  }
+  const reply = await submit(ctx, requestId);
+  return finalReply(host, reply, "robert_dispatch_confirmation");
+}
+
+export async function handleWeComQuestionCallback(event, host, handler) {
+  const ctx = operatorContext(event);
+  if (!ctx) return;
   const frame = ctx.WeComFrame?.body;
   if (frame?.msgtype !== "event" || frame.event?.eventtype !== "template_card_event") return;
   const callback = frame.event.template_card_event;
@@ -131,8 +207,5 @@ export async function handleWeComQuestionCallback(event, host, handler) {
       accountId: ctx.AccountId ?? "", from: ctx.From ?? "", senderId: ctx.SenderId ?? "",
       messageThreadId: ctx.MessageThreadId, args: binding.args });
   }
-  const queuedFinal = host.dispatcher.sendFinalReply(reply);
-  host.recordProcessed("completed", { reason: "robert_question_callback" });
-  host.markIdle("message_completed");
-  return { handled: true, queuedFinal, counts: host.dispatcher.getQueuedCounts() };
+  return finalReply(host, reply, "robert_question_callback");
 }

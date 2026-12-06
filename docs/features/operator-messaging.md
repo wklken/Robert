@@ -144,6 +144,30 @@ Plugin context is based on the upstream
 Test the real deployment with a disposable work item/question and a response
 before relying on unattended delivery.
 
+## 企微自然语言操作
+
+在已经绑定的 Robert 企微私聊里，可以直接说「哪些任务正在运行」「这个 PR 的复审做到哪了」
+或「帮我发起一次复审」。查询支持仓库、状态、任务编号、PR 链接和标题。
+发起操作会先显示完整草稿，点「确认派单」或引用草稿回复「确认」后才提交。
+派单沿用 [GitHub Issue 派单](issue-dispatch.md)，由 Robert 创建 Issue 并在该 Issue
+交付。流程问题可以点卡片选项或引用问题答复，普通聊天继续交给 OpenClaw Agent。
+
+启用步骤如下。
+
+1. 沿用当前企微私聊、账号与发送者绑定。在 Robert 的 `messaging` 配置中开启
+   `dispatch_enabled: true` 和 `contextual_replies: true`。保留已有的 `send_after`。
+2. 用 `robert openclaw install --force --skip-restart` 生成并更新插件。若 OpenClaw 提示
+   确认新增工具权限，取该命令返回的 `plugin_dir`，检查新增的三个工具后运行
+   `openclaw plugins install <plugin_dir> --force --accept-capabilities`。
+   在 OpenClaw 的 `plugins.entries.robert-openclaw.config`
+   中设置 `operatorTools: true` 和 `contextualReplies: true`，保留 `robertConfig` 等现有设置。
+3. 在当前企微 Agent 的 `tools.alsoAllow` 中追加 `robert_tasks`、`robert_inbox`、
+   `robert_prepare_task`。已经使用 `tools.allow` 的 Agent 将工具追加到现有白名单。
+   重载 OpenClaw Gateway，并在原企微私聊里验证查询、派单和答复。
+
+工具从 OpenClaw 运行时读取企微账号、会话和发送者，Robert 按现有绑定和仓库授权核验。
+企微回调和引用确认复用同一个持久化草稿；重复确认沿用既有状态。卡片不可用时，文本草稿仍可引用确认。
+
 ## 交付小票通知
 
 可以让 Robert 为每项关键交付各生成一张 PNG，通过已有的 OpenClaw 目标集中发送。

@@ -38,7 +38,15 @@ def _view(conn, row):
         "safe_error": row["error"],
         "result": json.loads(row["result_json"]),
         "task": queries.latest_task(conn, row["request_id"]) if row["workstream_id"] else None,
-        **({"submit_command": f"/robert-inbox submit {row['request_id']}"} if row["status"] == Status.DRAFT else {}),
+        **(
+            {
+                "submit_command": f"/robert-inbox submit {row['request_id']}",
+                "repo": row["repo_id"].removeprefix("repo:"),
+                "body": row["body"],
+            }
+            if row["status"] == Status.DRAFT
+            else {}
+        ),
     }
 
 
