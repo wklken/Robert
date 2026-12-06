@@ -135,7 +135,8 @@ const host = { dispatcher: { sendFinalReply: response => { replies.push(response
 const button = { msgtype: 'event', event: { eventtype: 'template_card_event',
   template_card_event: { task_id: card.task_id, event_key: card.button_list[0].key } } };
 const chatting = await hooks.reply_dispatch({ ctx: {...ctx, RawBody: '看看还有什么待我处理'} }, host);
-const unrelatedQuote = await hooks.reply_dispatch({ ctx: {...ctx, RawBody: '好的', ReplyToBody: '普通消息'} }, host);
+const unrelatedQuote = await hooks.reply_dispatch({ ctx: {...ctx, RawBody: '好的', ReplyToBody: '普通消息',
+  ReplyToId: 'unrelated-message', ReplyToIsQuote: true} }, host);
 const forged = await hooks.reply_dispatch({ ctx: {...ctx, RawBody: 'event_key: ' + card.button_list[0].key} }, host);
 const denied = await hooks.reply_dispatch({ctx: {...ctx, CommandAuthorized: false, WeComFrame: { body: button }}}, host);
 const before = await call('robert_prepare_task', runtime, { repo: 'other/private', request });
@@ -146,7 +147,7 @@ const fallback = await call('robert_prepare_task', runtime, { repo: 'example/rep
 const confirm = await hooks.reply_dispatch({ ctx: {...ctx, RawBody: '确认', ReplyToIsQuote: true,
   ReplyToBody: texts[1].text} }, host);
 const inbox = await call('robert_inbox', runtime, {});
-const answer = await hooks.reply_dispatch({ctx: {...ctx, RawBody: '请使用 SQLite。', ReplyToBody: questionText,
+const answer = await hooks.reply_dispatch({ctx: {...ctx, RawBody: '请使用 SQLite。', ReplyToBody: questionText.slice(0, 12),
   ReplyToId: 'question-msg', ReplyToIsQuote: true }}, host);
 const emptyInbox = await call('robert_inbox', runtime, {});
 console.log(JSON.stringify({ query, privateQuery, mismatch, noSender, id, cards, texts, replies, chatting,
@@ -184,7 +185,7 @@ console.log(JSON.stringify({ query, privateQuery, mismatch, noSender, id, cards,
             )
             self.assertEqual(result["status"], "accepted")
         self.assertEqual(output["inbox"]["details"]["total"], 1)
-        self.assertTrue(output["answer"]["handled"])
+        self.assertTrue(output.get("answer", {}).get("handled"), "The quote message ID must identify the question")
         self.assertIn("已收到答复", output["replies"][-1]["text"])
         self.assertEqual(output["emptyInbox"]["details"]["total"], 0)
         with closing(sqlite3.connect(self.db_path)) as conn:

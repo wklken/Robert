@@ -174,14 +174,16 @@ export default definePluginEntry({
         if (!body || body.startsWith("/") || event.sendPolicy === "deny"
             || event.suppressUserDelivery || ctx.MediaPaths?.length || ctx.MediaPath) return;
         const quoteBody = String(ctx.ReplyToBody ?? "");
-        if (operatorTools && (ctx.Surface ?? ctx.Provider) === "wecom"
-            && !/(?:^|\\n)Delivery:\\s*\\S+|\\/robert-respond\\s+\\S+\\s+\\d+\\s+reply\\b/.test(quoteBody))
-          return;
+        const quoteMessageId = ctx.ReplyToIdFull ?? ctx.ReplyToId ?? "";
+        const matchQuoteById = operatorTools && (ctx.Surface ?? ctx.Provider) === "wecom"
+            && !/(?:^|\\n)Delivery:\\s*\\S+|\\/robert-respond\\s+\\S+\\s+\\d+\\s+reply\\b/.test(quoteBody);
+        if (matchQuoteById && !quoteMessageId) return;
         const result = await runConfigured(["messages", "reply", "--output", "json"], {
           ...dispatchIdentity(ctx), message_id: ctx.MessageSidFull ?? ctx.MessageSid ?? "", body,
           quoted: Boolean(ctx.ReplyToIsQuote || ctx.ReplyToIdFull || ctx.ReplyToId || ctx.ReplyToBody),
-          quote_message_id: ctx.ReplyToIdFull ?? ctx.ReplyToId ?? "",
-          quote_body: quoteBody,
+          quote_message_id: quoteMessageId,
+          quote_body: matchQuoteById ? "" : quoteBody,
+          ignore_unmatched_quote: matchQuoteById,
         }, true);
         if (result.status === "ignored") return;
         const text = result.ok && result.status === "accepted"

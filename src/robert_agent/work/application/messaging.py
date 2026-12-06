@@ -251,6 +251,14 @@ def _reply_to_supervisor(config, notification_id, version, identity, request_key
     return result
 
 
+def _chat_reply_body(request):
+    body = validate_text(request.get("body"), "body", MAX_REPLY, required=True)
+    safe = redact_text(body)
+    if not safe["ok"]:
+        raise WorkItemValidationError("Response contains sensitive text; use local controls.")
+    return safe["text"]
+
+
 def reply(config, request):
     """Resolve dedicated-chat text, then reuse the versioned reply command."""
     if not config["messaging"].get("contextual_replies"):
@@ -261,13 +269,10 @@ def reply(config, request):
         # The global OpenClaw dispatch hook must leave unrelated chats alone.
         return {"ok": True, "status": "ignored"}
     message_id = validate_text(request.get("message_id"), "message_id", 256, required=True)
-    body = validate_text(request.get("body"), "body", MAX_REPLY, required=True)
-    safe = redact_text(body)
-    if not safe["ok"]:
-        raise WorkItemValidationError("Response contains sensitive text; use local controls.")
-    body = safe["text"]
     quote_body = validate_text(request.get("quote_body", ""), "quote_body", 20000)
     quote_message_id = validate_text(request.get("quote_message_id", ""), "quote_message_id", 256)
+    id_only = bool(quote_message_id and not quote_body and request.get("ignore_unmatched_quote") is True)
+    body = None if id_only else _chat_reply_body(request)
     quoted = request.get("quoted", False)
     if type(quoted) is not bool:
         raise WorkItemValidationError("quoted must be a boolean")
@@ -284,7 +289,7 @@ def reply(config, request):
             allowed = messages.allowed_repo_ids(conn, config)
             receipt = records.first(work_item_events.find_chat_reply_receipt(conn, key, identity, allowed))
             if receipt:
-                if receipt[0] != body:
+                if receipt[0] != (body if body is not None else _chat_reply_body(request)):
                     raise WorkItemConflictError("This incoming message already contains a different reply.")
                 result = json.loads(receipt[1])["command_result"]
                 return {
@@ -310,6 +315,8 @@ def reply(config, request):
                 message_id=(quote_message_id or None) if not ids else None,
             )
             if not selected:
+                if id_only:
+                    return {"ok": True, "status": "ignored"}
                 if quoted or quote_body or quote_message_id:
                     raise WorkItemValidationError("The quoted question is unavailable. Use /robert-inbox.")
                 return {"ok": True, "status": "no_question"}
@@ -331,6 +338,12 @@ def reply(config, request):
                 raise WorkItemValidationError("This question does not accept a text reply. Use /robert-inbox.")
         return respond(
             config,
-            {**request, "notification_id": notification_id, "version": version, "action": "reply", "body": body},
+            {
+                **request,
+                "notification_id": notification_id,
+                "version": version,
+                "action": "reply",
+                "body": body if body is not None else _chat_reply_body(request),
+            },
             idempotency_key=key,
         )
