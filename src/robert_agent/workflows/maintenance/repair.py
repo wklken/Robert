@@ -11,7 +11,6 @@ from robert_agent.persistence import errors as db_errors
 from robert_agent.persistence import transactions as db_transactions
 from robert_agent.persistence.dialects import sqlite as db_sqlite
 
-from robert_agent.persistence.queries import daemon_runs as db_read_daemon_runs
 from robert_agent.persistence.queries import github_actions as db_read_github_actions
 from robert_agent.persistence.queries import repos as db_read_repos
 from robert_agent.persistence.queries import supervision_incidents as db_read_supervision_incidents
@@ -38,6 +37,8 @@ from robert_agent.supervision import diagnosis as supervision_diagnose
 from robert_agent.supervision import rules as supervision_rules
 from robert_agent.supervision import store as supervision_store
 from robert_agent.adapters.notifications import wakeup as wakeup_notifier
+from robert_agent.adapters.processes import deployment_bridge
+from robert_agent.adapters.processes import runtime_identity
 from robert_agent.work.application import commands as work_items
 from robert_agent.adapters.processes import identity as worker_identity
 from robert_agent.configuration.supervision import REPAIR_ACTIONS as ACTIONS
@@ -47,6 +48,8 @@ from robert_agent.configuration.supervision import (
     normalize_repair,
     self_repair_enabled,
 )
+from robert_agent.workflows.maintenance import deployment
+from robert_agent.supervision import health as supervision_health
 
 
 ROUTE = "new-pr"
@@ -126,7 +129,11 @@ def _auto_authorization(config, policy, repo):
     except (OSError, ValueError):
         return None
     authority = {
-        "policy": {key: value for key, value in policy.items() if key != "self_repair" or value},
+        "policy": {
+            key: value
+            for key, value in policy.items()
+            if key != "deployment_command" and (key != "self_repair" or value)
+        },
         "worker_profile": profile,
         "worker_timeout_seconds": worker.get("timeout_seconds"),
         "repository": {key: repo[key] for key in ("full_name", "repo_root", "worktree_root", "default_base_branch")},
@@ -669,9 +676,13 @@ def _delivery(conn, work_item_id):
         ):
             receipts[action["action_type"]] = receipt
     push, opened = receipts.get("push_existing_pr", {}), receipts.get("open_pr", {})
+    confirmed = push.get("result_head_sha") == result["revision"]
     return {
         **dict(result),
-        "pr_url": opened.get("target_url") if push.get("result_head_sha") == result["revision"] else None,
+        "pr_url": opened.get("target_url") if confirmed else None,
+        "published_pr_number": str(opened["external_id"])
+        if confirmed and opened.get("external_id") and supervision_rules.timestamp(opened.get("confirmed_at"))
+        else None,
     }
 
 
@@ -697,7 +708,7 @@ def _code_binding(config, checkout, delivery, policy, repo):
             "result_id": delivery["result_id"],
             "revision": delivery["revision"],
             "checkout": str(checkout),
-            "policy": policy,
+            "policy": {key: value for key, value in policy.items() if key != "deployment_command"},
             "repo": {key: repo[key] for key in ("full_name", "repo_root", "worktree_root", "default_base_branch")},
             "db_path": str(_path(config)),
             "data_dir": str(config.get("data_dir", "")),
@@ -824,7 +835,8 @@ def _merged_on_target(delivery, policy, repo, branch):
             "{merged,merge_commit_sha,head_sha:.head.sha,base_ref:.base.ref,repository:.base.repo.full_name}",
         )
         if (
-            pr.get("merged") is not True
+            not isinstance(pr, dict)
+            or pr.get("merged") is not True
             or pr.get("head_sha") != delivery["revision"]
             or pr.get("base_ref") != branch
             or str(pr.get("repository")).casefold() != repository
@@ -848,34 +860,10 @@ def _merged_on_target(delivery, policy, repo, branch):
 
 def _deployment(conn, runtime, mainline, repo, now):
     reason = {"status": "pending", "reason_code": "matching_live_deployment_unverified"}
-    if (
-        not isinstance(runtime, dict)
-        or runtime.get("build_status") != "verified"
-        or not isinstance(runtime.get("build_id"), str)
-        or not runtime.get("build_id")
-        or mainline["status"] != "verified"
-    ):
+    build = deployment.running_build(conn, runtime, now) if mainline["status"] == "verified" else None
+    if not build or not _contains(repo, mainline.get("merged_revision"), build["source_revision"]):
         return reason
-    lease = db_records.first(
-        db_read_daemon_runs.find_for_deployment(conn, runtime.get("run_id"), runtime.get("started_at"), now.isoformat())
-    )
-    identity = runtime.get("process_identity")
-    if (
-        not lease
-        or not isinstance(identity, dict)
-        or identity.get("pid") != runtime.get("pid")
-        or worker_identity.inspect_recorded_identity(identity) != "alive_same"
-    ):
-        return reason
-    if not _contains(repo, mainline.get("merged_revision"), runtime.get("source_revision")):
-        return reason
-    return {
-        "status": "verified",
-        "build_id": runtime["build_id"],
-        "run_id": runtime["run_id"],
-        "started_at": runtime["started_at"],
-        "source_revision": runtime["source_revision"],
-    }
+    return {"status": "verified", **build}
 
 
 def _original_progress(conn, incident, deployment):
@@ -919,7 +907,53 @@ def _verification_owner(conn, item_id, repository):
     return db_records.first(db_read_work_items.find_for_verification_owner(conn, item_id, repository))
 
 
-def verify(config, incident_id, *, checkout, runtime=None, now=None, expected_delivery=None):
+def _current_delivery(conn, incident_id, link, delivery, repository):
+    return (
+        _state(conn, _link_key(incident_id)) == link
+        and _delivery(conn, link["work_item_id"]) == delivery
+        and _verification_owner(conn, link["work_item_id"], repository)
+    )
+
+
+def _host_deployment_plan(config, policy, repo, request, *, mainline, request_deployment):
+    if not request:
+        return {}, None, "deployment_pr_not_confirmed"
+    with closing(_connect(config, readonly=True)) as conn:
+        state = deployment.load(conn, request["deployment_id"])
+    if not state and (mainline["status"] == "verified" or not request_deployment):
+        return state, None, "deployment_not_requested"
+    manifest_path = config.get("supervision", {}).get("build_manifest")
+    if not manifest_path:
+        return state, None, "deployment_build_manifest_unavailable"
+    try:
+        runtime_identity.read_build_manifest(manifest_path)
+    except (OSError, ValueError, RecursionError):
+        return state, None, "deployment_build_manifest_unavailable"
+    try:
+        _, pin = deployment_bridge.pin(policy["deployment_command"])
+    except (OSError, ValueError):
+        return state, None, "deployment_bridge_untrusted"
+    if state and (state["bridge_pin"] != pin or state["request"] != request):
+        return state, None, "deployment_policy_changed"
+    return state, pin, deployment.live_pr(_github, request, repo.get("github_account"), reconcile=bool(state))
+
+
+def _host_deployed(conn, runtime, state, blocked, now):
+    if not blocked and (proof := deployment.exact_running_proof(conn, runtime, state, now)):
+        return proof
+    return {
+        "status": "pending",
+        "reason_code": blocked
+        or state.get("reason_code")
+        or {"failed": "deployment_bridge_failed", "rolled_back": "deployment_bridge_rolled_back"}.get(
+            state.get("status")
+        )
+        or "exact_running_deployment_unverified",
+        **(deployment.request_evidence(state) if state else {}),
+    }
+
+
+def verify(config, incident_id, *, checkout, runtime=None, now=None, expected_delivery=None, request_deployment=False):
     """Explicitly verify a repair checkout and inspect its downstream evidence."""
     policy = _policy(config)
     repo = _repo(config, policy) if policy else None
@@ -964,23 +998,57 @@ def verify(config, incident_id, *, checkout, runtime=None, now=None, expected_de
             if code["status"] == "verified"
             else {"status": "pending"}
         )
+        use_host_bridge = (
+            deployment.enabled(policy) and code.get("revision") == delivery["revision"] and code["status"] == "verified"
+        )
+        request, host_state, pin, blocked = None, {}, None, None
+        if use_host_bridge:
+            request = deployment.request_for(delivery, policy["repository"], link["base_branch"])
+            host_state, pin, blocked = _host_deployment_plan(
+                config, policy, repo, request, mainline=mainline, request_deployment=request_deployment
+            )
         if now is None:
             current = datetime.now(timezone.utc)
-        with closing(_connect(config, readonly=True)) as conn:
-            deployed = _deployment(conn, runtime, mainline, repo, current)
         if code["status"] == "verified" and (
             _code_binding(config, checkout, delivery, policy, repo) != binding
             or not _clean_revision(checkout, delivery["revision"], config["data_dir"])
         ):
             return _proposal_status("repair_evidence_changed")
+        if request_deployment and pin and not blocked:
+            with closing(_connect(config)) as conn, conn:
+                db_transactions.begin(conn, immediate=True)
+                if not _current_delivery(conn, incident_id, link, delivery, policy["repository"]):
+                    return _proposal_status("repair_evidence_changed")
+                reserved, blocked = deployment.reserve(conn, request, pin, current)
+                if reserved:
+                    _store(conn, proof_key, code, current)
+            if reserved:
+                bridge_result = deployment_bridge.submit(policy["deployment_command"], pin, request)
+                current = datetime.now(timezone.utc) if now is None else current
+                with closing(_connect(config)) as conn, conn:
+                    db_transactions.begin(conn, immediate=True)
+                    if not deployment.record(conn, reserved, bridge_result, current):
+                        return _proposal_status("repair_evidence_changed")
+                    host_state = deployment.load(conn, request["deployment_id"])
+        if runtime is None:
+            runtime = supervision_health.runtime_status(config)
+        if now is None:
+            current = datetime.now(timezone.utc)
+        with closing(_connect(config, readonly=True)) as conn:
+            if use_host_bridge and (host_state or mainline["status"] != "verified"):
+                deployed = _host_deployed(conn, runtime, host_state, blocked, current)
+            else:
+                deployed = _deployment(conn, runtime, mainline, repo, current)
         with closing(_connect(config)) as conn, conn:
             db_transactions.begin(conn, immediate=True)
-            if (
-                _state(conn, _link_key(incident_id)) != link
-                or _delivery(conn, link["work_item_id"]) != delivery
-                or not _verification_owner(conn, link["work_item_id"], policy["repository"])
+            if not _current_delivery(conn, incident_id, link, delivery, policy["repository"]) or (
+                host_state and deployment.load(conn, request["deployment_id"]) != host_state
             ):
                 return _proposal_status("repair_evidence_changed")
+            if deployed.get("lease_id") and not deployment.lease_active(
+                conn, runtime, current, lease_id=deployed["lease_id"]
+            ):
+                deployed = _host_deployed(conn, runtime, host_state, "exact_running_deployment_unverified", current)
             verification = {
                 "code_verified": code,
                 "mainline_verified": mainline,

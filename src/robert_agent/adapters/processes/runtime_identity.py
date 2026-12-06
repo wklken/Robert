@@ -148,8 +148,9 @@ def build_manifest(repo_root, wheel_path):
     return {**fields, "build_id": _build_id(fields)}
 
 
-def _read_manifest(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def read_build_manifest(path):
+    """Read the same trusted build sidecar used at daemon startup."""
+    fd = os.open(Path(path).expanduser(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if (
@@ -195,7 +196,7 @@ def runtime_snapshot(*, run_id, started_at, manifest_path=None, package_root=Non
     if manifest_path is None:
         return {**snapshot, "reason_code": "build_manifest_not_configured"}
     try:
-        manifest = _read_manifest(Path(manifest_path).expanduser())
+        manifest = read_build_manifest(manifest_path)
         actual = _installed_package_digest(package_root or Path(__file__).resolve().parents[2])
     except (OSError, ValueError):
         return {**snapshot, "reason_code": "build_manifest_or_package_unreadable"}

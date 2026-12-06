@@ -55,7 +55,7 @@ def find_for_run_exists(conn, daemon_run_id):
     return statements.read(conn, query1, {"p0": daemon_run_id})
 
 
-def find_for_deployment(conn, value_1, value_2, value_3):
+def find_for_deployment(conn, value_1, value_2, value_3, *, lease_id=None):
     table1 = tables["daemon_runs"].alias("d")
     table2 = tables["leases"].alias("l")
     query3 = (
@@ -80,4 +80,8 @@ def find_for_deployment(conn, value_1, value_2, value_3):
         .correlate_except(table1, table2)
         .set_label_style(LABEL_STYLE_NONE)
     )
-    return statements.read(conn, query3, {"p0": value_1, "p1": value_2, "p2": value_3})
+    params = {"p0": value_1, "p1": value_2, "p2": value_3}
+    if lease_id is not None:
+        query3 = query3.where(table2.c["lease_id"] == bindparam("lease_id"))
+        params["lease_id"] = lease_id
+    return statements.read(conn, query3, params)

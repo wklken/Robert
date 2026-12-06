@@ -156,7 +156,7 @@ def _repair_once(config_path):
         settings = config.get("supervision") or {}
         if settings.get("mode") != SupervisionMode.DECIDE.value or supervision_config.self_repair_enabled(settings):
             supervision_repair.poll(config)
-        supervision_repair_followup.poll(config, runtime=supervision_health.runtime_status(config))
+        supervision_repair_followup.poll(config)
 
 
 def main(argv=None):

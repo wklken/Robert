@@ -589,6 +589,31 @@ and records its process identity, exact daemon run start and subsequent ticks.
 A matching version string is insufficient. Missing provenance remains
 `unverified`. The same-host runtime record cannot attest a different host.
 
+To opt into applying a repair while its PR is open, configure
+`supervision.repair.deployment_command` in `auto` mode with an absolute argv.
+Place the bridge and any absolute file arguments under administrator-controlled
+directories. The host bridge has its own permission to install a repair. The
+restricted coding worker still uses only its launcher and publication contract.
+Configure a trusted build sidecar before enabling the bridge.
+
+The supervisor first verifies the exact audited revision and both published
+actions. It checks the live PR URL, repository, configured GitHub author, base
+branch and head revision. It then stores its request before starting the bridge
+with a private working directory and minimal environment. The manual
+`repair-verify` command inspects deployment evidence without submitting requests.
+
+The bridge receives one JSON object on stdin with `schema_version: 1`,
+`deployment_id`, `repository`, `revision`, `base_branch` and `pr_url`. It returns
+one bounded JSON object with the same `deployment_id` and a `status` of `queued`,
+`running`, `applied`, `failed` or `rolled_back`. The host must retain its job and
+status across Robert reloads and return the existing state on repeat requests.
+A timeout or invalid response remains unknown. Rechecks use the same ID and
+request with bounded backoff. `failed` and `rolled_back` end bridge requests for
+that revision. `applied` allows Robert to verify deployment only when a daemon
+started after the first request is still running under its active lease and
+attests the exact repair source revision. `mainline_verified` remains a separate
+stage and depends on GitHub merge evidence.
+
 ## Verification and disabling recovery
 
 The executable offline simulation is separate from the unit suite:

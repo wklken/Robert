@@ -109,6 +109,7 @@ def poll(config, *, now=None, runtime=None):
                     runtime=runtime,
                     now=now,
                     expected_delivery=(state["result_id"], state["revision"]),
+                    request_deployment=True,
                 )
             finished = datetime.now(timezone.utc) if now is None else current
             if not _finish(config, key, state, outcome["status"], finished):
