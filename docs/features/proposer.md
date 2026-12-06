@@ -30,7 +30,7 @@ proposer:
     web_url: https://robert.example.internal
 ```
 
-`tapd_projects` 引用一个已配置的网关 TAPD 项目，值由项目 host 和 workspace ID 组成。需求和缺陷各自配置待办、进行中的真实工作流状态 ID。待办状态可以有多个，进行中状态必须与待办状态不同。仓库标签映射仍由 `tapd.projects[].label_rules` 维护，详见 [TAPD 来源](tapd.md)。
+`tapd_projects` 引用一个已配置的网关 TAPD 项目，值由项目 host 和 workspace ID 组成。需求和缺陷各自配置待办、进行中的真实工作流状态 ID。待办状态可以有多个，例如同时纳入方案设计中和待排期的需求。进行中状态必须与待办状态不同。仓库标签映射仍由 `tapd.projects[].label_rules` 维护，详见 [TAPD 来源](tapd.md)。
 
 `schedule.worker` 引用已配置的 Worker，其 `model` 应是本地网关可接受的模型名。Proposer 使用与任务监督相同的网关，支持 Opus 的 Messages API 和 GPT 的 tcodex Responses API，配置方式见 [本地模型网关](task-supervision.md#local-model-gateway)。Proposer 通过网关进行无工具分析，提交经过脱敏的单据、讨论和固定到仓库默认分支 commit 的代码片段。网关 metadata 文件由服务用户拥有，并且只有文件所有者可写。来源内容需要允许发送到配置的网关。
 
@@ -60,7 +60,7 @@ robert cron --config /path/to/config.yml --once
 
 GitHub 默认扫描已注册仓库中最近七天创建的 open Issue。明确带有进行中标签、关联开放 PR 或已被 Robert 正式受理的工作退出候选范围。仅有负责人仍可作为待办分析。关联 PR 读取失败时，本次来源显示部分刷新。
 
-TAPD 扫描配置的单个项目内最近七天创建、处于待办状态的需求和缺陷。负责人需要在白名单内，或有明确的未分配元数据。部分 TAPD CLI 版本省略空负责人字段，此时 Robert 无法区分未分配与字段不可见，会跳过负责人未知的单据。
+TAPD 扫描配置的单个项目内最近七天创建、处于待办状态的需求和缺陷。接口返回负责人时，所有负责人都需要在 `tapd_assignees` 白名单内，明确未分配的单据也可收录。接口省略负责人时，每日扫描会检查需求创建人或缺陷报告人，身份在同一白名单内才收录。此时负责人仍记为未知，原单的标签和状态回写仍需要核对负责人。
 
 无仓库标签的 TAPD 单据也进入提案。Robert 从已配置标签映射中建议仓库，并提供理由。操作员在 Web 上选择仓库后，可以等待针对该仓库的证据分析。现有标签存在冲突时，提案保留待复核原因，需要先处理冲突。
 
