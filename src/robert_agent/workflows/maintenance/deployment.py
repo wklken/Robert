@@ -40,7 +40,7 @@ def request_for(delivery, repository, branch):
     }
 
 
-def live_pr(github, request, account, *, reconcile):
+def live_pr(github, request, account):
     """Reconcile a published PR before allowing the host effect or recovery."""
     if not account:
         return "deployment_pr_identity_mismatch"
@@ -63,8 +63,6 @@ def live_pr(github, request, account, *, reconcile):
         or (pull.get("state") != "open" and pull.get("merged") is not True)
     ):
         return "deployment_pr_identity_mismatch"
-    if not reconcile and (pull.get("state") != "open" or pull.get("merged") is True):
-        return "deployment_pr_not_open"
     return None
 
 

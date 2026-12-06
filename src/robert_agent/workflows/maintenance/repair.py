@@ -48,6 +48,7 @@ from robert_agent.configuration.supervision import (
     normalize_repair,
     self_repair_enabled,
 )
+from robert_agent.configuration.validation import validate_config
 from robert_agent.workflows.maintenance import deployment
 from robert_agent.supervision import health as supervision_health
 
@@ -952,12 +953,12 @@ def _current_delivery(conn, incident_id, link, delivery, repository):
     )
 
 
-def _host_deployment_plan(config, policy, repo, request, *, mainline, request_deployment):
+def _host_deployment_plan(config, policy, repo, request, *, live_mainline, request_deployment):
     if not request:
         return {}, None, "deployment_pr_not_confirmed"
     with closing(_connect(config, readonly=True)) as conn:
         state = deployment.load(conn, request["deployment_id"])
-    if not state and (mainline["status"] == "verified" or not request_deployment):
+    if not state and (live_mainline or not request_deployment):
         return state, None, "deployment_not_requested"
     manifest_path = config.get("supervision", {}).get("build_manifest")
     if not manifest_path:
@@ -972,7 +973,35 @@ def _host_deployment_plan(config, policy, repo, request, *, mainline, request_de
         return state, None, "deployment_bridge_untrusted"
     if state and (state["bridge_pin"] != pin or state["request"] != request):
         return state, None, "deployment_policy_changed"
-    return state, pin, deployment.live_pr(_github, request, repo.get("github_account"), reconcile=bool(state))
+    return state, pin, deployment.live_pr(_github, request, repo.get("github_account"))
+
+
+def _current_host_policy(config, policy, repo):
+    path = config.get("config_path")
+    if not path:
+        return None
+    try:
+        fingerprint = _fingerprint_file(path)
+        current = validate_config(path, skip_external=True)
+        current_policy = _policy(current) if current.get("ok") else None
+        current_repo = _repo(current, current_policy) if current_policy else None
+        settings = config["supervision"]
+        if (
+            current_policy != policy
+            or not current_repo
+            or any(
+                repo[key] != current_repo[key]
+                for key in ("full_name", "repo_root", "worktree_root", "default_base_branch", "github_account")
+            )
+            or _path(current) != _path(config)
+            or current["supervision"]["mode"] != settings["mode"]
+            or current["supervision"]["build_manifest"] != settings["build_manifest"]
+        ):
+            return None
+        runtime_identity.read_build_manifest(settings["build_manifest"])
+        return fingerprint if _fingerprint_file(path) == fingerprint else None
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def _host_deployed(conn, runtime, state, blocked, now):
@@ -1038,27 +1067,42 @@ def verify(config, incident_id, *, checkout, runtime=None, now=None, expected_de
         use_host_bridge = (
             deployment.enabled(policy) and code.get("revision") == delivery["revision"] and code["status"] == "verified"
         )
-        request, host_state, pin, blocked = None, {}, None, None
-        if use_host_bridge:
-            request = deployment.request_for(delivery, policy["repository"], link["base_branch"])
-            host_state, pin, blocked = _host_deployment_plan(
-                config, policy, repo, request, mainline=mainline, request_deployment=request_deployment
-            )
         if now is None:
             current = datetime.now(timezone.utc)
+        request, host_state, pin, blocked = None, {}, None, None
+        live_mainline = False
+        if use_host_bridge:
+            if request_deployment and mainline["status"] == "verified":
+                baseline = runtime if runtime is not None else supervision_health.runtime_status(config)
+                with closing(_connect(config, readonly=True)) as conn:
+                    live_mainline = _deployment(conn, baseline, mainline, repo, current)["status"] == "verified"
+            request = deployment.request_for(delivery, policy["repository"], link["base_branch"])
+            host_state, pin, blocked = _host_deployment_plan(
+                config, policy, repo, request, live_mainline=live_mainline, request_deployment=request_deployment
+            )
         if code["status"] == "verified" and (
             _code_binding(config, checkout, delivery, policy, repo) != binding
             or not _clean_revision(checkout, delivery["revision"], config["data_dir"])
         ):
             return _proposal_status("repair_evidence_changed")
         if request_deployment and pin and not blocked:
-            with closing(_connect(config)) as conn, conn:
-                db_transactions.begin(conn, immediate=True)
-                if not _current_delivery(conn, incident_id, link, delivery, policy["repository"]):
-                    return _proposal_status("repair_evidence_changed")
-                reserved, blocked = deployment.reserve(conn, request, pin, current)
-                if reserved:
-                    _store(conn, proof_key, code, current)
+            authorized_config = _current_host_policy(config, policy, repo)
+            reserved = None
+            if authorized_config:
+                with closing(_connect(config)) as conn, conn:
+                    db_transactions.begin(conn, immediate=True)
+                    if not _current_delivery(conn, incident_id, link, delivery, policy["repository"]):
+                        return _proposal_status("repair_evidence_changed")
+                    if _fingerprint_file(config["config_path"]) == authorized_config:
+                        if now is None:
+                            current = datetime.now(timezone.utc)
+                        reserved, blocked = deployment.reserve(conn, request, pin, current)
+                        if reserved:
+                            _store(conn, proof_key, code, current)
+                    else:
+                        blocked = "deployment_policy_changed"
+            else:
+                blocked = "deployment_policy_changed"
             if reserved:
                 bridge_result = deployment_bridge.submit(policy["deployment_command"], pin, request)
                 current = datetime.now(timezone.utc) if now is None else current
@@ -1072,7 +1116,9 @@ def verify(config, incident_id, *, checkout, runtime=None, now=None, expected_de
         if now is None:
             current = datetime.now(timezone.utc)
         with closing(_connect(config, readonly=True)) as conn:
-            if use_host_bridge and (host_state or mainline["status"] != "verified"):
+            if use_host_bridge and (
+                host_state or mainline["status"] != "verified" or (request_deployment and not live_mainline)
+            ):
                 deployed = _host_deployed(conn, runtime, host_state, blocked, current)
             else:
                 deployed = _deployment(conn, runtime, mainline, repo, current)

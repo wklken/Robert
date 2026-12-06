@@ -592,7 +592,7 @@ and records its process identity, exact daemon run start and subsequent ticks.
 A matching version string is insufficient. Missing provenance remains
 `unverified`. The same-host runtime record cannot attest a different host.
 
-To opt into applying a repair while its PR is open, configure
+To opt into applying a repair before its PR merges, configure
 `supervision.repair.deployment_command` in `auto` mode with an absolute argv.
 Place the bridge and any absolute file arguments under administrator-controlled
 directories. The host bridge has its own permission to install a repair. The
@@ -602,7 +602,8 @@ Configure a trusted build sidecar before enabling the bridge.
 The supervisor first verifies the exact audited revision and both published
 actions. It checks the live PR URL, repository, configured GitHub author, base
 branch and head revision. It then stores its request before starting the bridge
-with a private working directory and minimal environment. The manual
+with a private working directory and minimal environment. A merged PR can still
+need an automatic deployment when the live daemon does not contain its fix. The manual
 `repair-verify` command inspects deployment evidence without submitting requests.
 
 The bridge receives one JSON object on stdin with `schema_version: 1`,

@@ -127,7 +127,40 @@ class RepairFollowupTests(unittest.TestCase):
         )
         sidecar.write_text(json.dumps(manifest))
         settings["build_manifest"] = str(sidecar)
+        self.write_config()
         return bridge
+
+    def write_config(self, *, settings=None):
+        (self.fixture.checkout / ".git").mkdir(exist_ok=True)
+        self.fixture.config_file.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "data_dir": str(self.db.parent),
+                    "database": self.db.name,
+                    "github": {"account": "bot"},
+                    "supervision": settings if settings is not None else self.config["supervision"],
+                    "workers": {
+                        "repair": {
+                            "adapter": "command",
+                            "command": [sys.executable, "-c", "pass"],
+                            "model": "test",
+                            "effort": "medium",
+                        },
+                    },
+                    "default_worker": "repair",
+                    "repos": [
+                        {
+                            "full_name": "acme/robert",
+                            "checkout": str(self.fixture.checkout),
+                            "worktrees": str(self.fixture.worktree_root),
+                            "default_branch": "main",
+                            "trusted_actors": ["maintainer"],
+                        }
+                    ],
+                }
+            )
+        )
 
     def confirmed_remote(self, revision, url):
         return {
@@ -232,6 +265,7 @@ class RepairFollowupTests(unittest.TestCase):
             self.assertEqual(first["bridge_status"], "unknown")
             self.assertEqual(first["requested_at"], self.now.isoformat())
             self.config["supervision"]["repair"]["max_repairs_per_day"] = 4
+            self.write_config()
             self.assertEqual(
                 supervision_repair_followup.poll(self.config, now=self.now + timedelta(minutes=4))["status"], "idle"
             )
@@ -259,6 +293,85 @@ class RepairFollowupTests(unittest.TestCase):
         requests = [json.loads(line) for line in bridge.with_suffix(".jsonl").read_text().splitlines()]
         self.assertEqual(requests, [requests[0], requests[0]])
         self.assertEqual(requests[0]["deployment_id"], first["deployment_id"])
+
+    def test_reload_after_bridge_exit_reconciles_the_durable_reservation(self):
+        revision = "a" * 40
+        url = self.publish(self.delivery(revision), revision)
+        bridge = self.configure_bridge(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "request = json.load(sys.stdin)\n"
+            "log = Path(__file__).with_suffix('.jsonl')\n"
+            "first = not log.exists()\n"
+            "with log.open('a') as stream: stream.write(json.dumps(request) + '\\n')\n"
+            "print(json.dumps(dict(deployment_id=request['deployment_id'], status='queued' if first else 'applied')))\n"
+        )
+        submit = deployment_bridge.submit
+
+        def reload_after_submit(*args):
+            self.assertEqual(submit(*args), ("queued", None))
+            raise SystemExit("supervisor reload after submit")
+
+        with (
+            patch.object(supervision_repair, "_code_proof", return_value={"status": "verified", "revision": revision}),
+            patch.object(supervision_repair, "_clean_revision", return_value=True),
+            patch.object(supervision_repair, "_github", return_value=self.confirmed_remote(revision, url)),
+        ):
+            with patch.object(deployment_bridge, "submit", side_effect=reload_after_submit):
+                with self.assertRaisesRegex(SystemExit, "supervisor reload after submit"):
+                    supervision_repair_followup.poll(self.config, now=self.now)
+            original = json.loads(bridge.with_suffix(".jsonl").read_text())
+            with closing(sqlite3.connect(self.db)) as conn:
+                saved = supervision_store.get_checkpoint(conn, "repair", original["deployment_id"], "host_deployment")
+            self.assertEqual(saved["metadata"]["status"], "requesting")
+            self.assertEqual(saved["metadata"]["request"], original)
+            self.assertEqual(
+                supervision_repair_followup.poll(self.config, now=self.now + timedelta(minutes=6))["status"], "idle"
+            )
+            latest = supervision_repair_followup.poll(self.config, now=self.now + timedelta(minutes=7))
+            self.assertEqual(latest["verification"]["deployed_verified"]["bridge_status"], "applied")
+        requests = [json.loads(line) for line in bridge.with_suffix(".jsonl").read_text().splitlines()]
+        self.assertEqual(requests, [original, original])
+
+    def test_disk_policy_revocation_blocks_a_stale_config_object(self):
+        revision = "a" * 40
+        url = self.publish(self.delivery(revision), revision)
+        self.configure_bridge("raise AssertionError('must not run')\n")
+        settings = self.config["supervision"]
+        self.write_config(settings={**settings, "repair": {**settings["repair"], "deployment_command": []}})
+        with (
+            patch.object(supervision_repair, "_code_proof", return_value={"status": "verified", "revision": revision}),
+            patch.object(supervision_repair, "_clean_revision", return_value=True),
+            patch.object(supervision_repair, "_github", return_value=self.confirmed_remote(revision, url)),
+            patch.object(deployment_bridge, "submit", side_effect=AssertionError("revoked")),
+        ):
+            outcome = supervision_repair_followup.poll(self.config, now=self.now)
+        self.assertEqual(outcome["verification"]["deployed_verified"]["reason_code"], "deployment_policy_changed")
+
+    def test_merged_repair_requests_deployment_only_without_a_verified_live_fix(self):
+        revision = "a" * 40
+        url = self.publish(self.delivery(revision), revision)
+        self.configure_bridge("raise AssertionError('acts through mocked bridge')\n")
+        merged = "b" * 40
+        runtime = self.running_build(merged, self.now)
+        remote = {**self.confirmed_remote(revision, url), "merged": True, "state": "closed", "merge_commit_sha": merged}
+
+        def github(path, jq):
+            return remote if path.endswith("/pulls/42") else {"sha": merged}
+
+        with (
+            patch.object(supervision_repair, "_code_proof", return_value={"status": "verified", "revision": revision}),
+            patch.object(supervision_repair, "_clean_revision", return_value=True),
+            patch.object(supervision_repair, "_github", side_effect=github),
+            patch.object(deployment_bridge, "submit", return_value=("queued", None)) as bridge,
+        ):
+            live = supervision_repair_followup.poll(self.config, now=self.now, runtime=runtime)
+            self.assertEqual(live["verification"]["deployed_verified"]["status"], "verified")
+            bridge.assert_not_called()
+            absent = supervision_repair_followup.poll(self.config, now=self.now + timedelta(minutes=5))
+            self.assertEqual(absent["verification"]["mainline_verified"]["status"], "verified")
+            self.assertEqual(absent["verification"]["deployed_verified"]["bridge_status"], "queued")
+            bridge.assert_called_once()
 
     def test_unconfirmed_publication_live_pr_and_manifest_cannot_start_deployment(self):
         revision = "a" * 40
