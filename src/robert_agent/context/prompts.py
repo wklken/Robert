@@ -33,6 +33,8 @@ _STAGE_VERSIONS = {
         4: "review-address-findings.md",
         5: "review-address-findings-single-round-v2.md",
         6: "review-address-findings-pr-first-v3.md",
+        7: "review-address-findings-single-round-v7.md",
+        8: "review-address-findings-pr-first-v8.md",
     },
 }
 
@@ -172,7 +174,7 @@ def render_prompt(request: PromptInput, *, stage_version: int | None = None) -> 
     else:
         for section, content in _split_sections(load(f"protocols/{protocol}.md")).items():
             sections[section].append(content)
-    address_question = request.stage == "review.address_findings" and stage_version not in {2, 5}
+    address_question = request.stage == "review.address_findings" and stage_version not in {2, 5, 7}
     if protocol == "helper" or address_question or request.stage in {"vote.prepare", "supervision.decide"}:
         sections["Delivery"].append(load(question_choices.PROMPT_RESOURCE))
     sections["Boundaries"].insert(0, load("common.md"))
