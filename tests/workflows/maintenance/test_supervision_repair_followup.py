@@ -15,6 +15,7 @@ from robert_agent.configuration import supervision as supervision_config
 from robert_agent.execution import runtime_state as daemon_state
 from robert_agent.supervision import health as supervision_health
 from robert_agent.workflows.maintenance import followup as supervision_repair_followup
+from robert_agent.workflows.maintenance import original_resume
 from robert_agent.workflows.maintenance import repair as supervision_repair
 from robert_agent.supervision import store as supervision_store
 
@@ -108,6 +109,74 @@ class RepairFollowupTests(unittest.TestCase):
                     ),
                 )
         return url
+
+    def test_completed_followup_picks_up_a_late_related_incident(self):
+        self.delivery("a" * 40)
+        with patch.object(supervision_repair, "verify", return_value={"status": "verified"}) as verify:
+            first = supervision_repair_followup.poll(self.config, now=self.now)
+            self.assertEqual(first["status"], "verified")
+            self.assertEqual(supervision_repair_followup.poll(self.config, now=self.now)["status"], "idle")
+            with closing(supervision_repair._connect(self.config)) as conn, conn:
+                supervision_repair._store(
+                    conn,
+                    ("repair", "late-peer", "related"),
+                    {"status": "related", "repair_incident_id": self.incident},
+                    self.now,
+                )
+            later = supervision_repair_followup.poll(self.config, now=self.now + timedelta(seconds=1))
+            self.assertEqual(later["incident_id"], self.incident)
+            self.assertEqual(verify.call_count, 2)
+
+    def test_terminal_bridge_failure_reports_once_without_retrying_the_original(self):
+        task_id = self.delivery("a" * 40)
+        self.publish(task_id, "a" * 40)
+        proof = {
+            "status": "pending",
+            "bridge_status": "rolled_back",
+            "deployment_id": "b" * 64,
+            "reason_code": "deployment_bridge_rolled_back",
+        }
+        verification = {"deployed_verified": proof}
+        with closing(supervision_repair._connect(self.config)) as conn, conn:
+            supervision_repair._store(conn, ("repair", self.incident, "verification"), verification, self.now)
+        with closing(sqlite3.connect(self.db)) as conn:
+            before = conn.execute("SELECT count(*) FROM wakeups WHERE reason='manual_operator_request'").fetchone()[0]
+        with patch.object(
+            supervision_repair,
+            "verify",
+            return_value={"status": "verification_pending", "verification": verification},
+        ):
+            outcome = supervision_repair_followup.poll(self.config, now=self.now)
+        self.assertEqual(outcome["status"], "deployment_ended")
+        self.assertTrue(supervision_repair_followup._finish_deployment(self.config, self.incident, proof, self.now))
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT count(*) FROM notifications WHERE notification_type='supervision_notice'"
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM wakeups WHERE reason='manual_operator_request'").fetchone()[0],
+                before,
+            )
+
+    def test_exact_live_deployment_runs_original_followup_before_pr_merge(self):
+        self.delivery("a" * 40)
+        proof = {"status": "verified", "deployment_id": "b" * 64}
+        verification = {"deployed_verified": proof, "mainline_verified": {"status": "pending"}}
+        with (
+            patch.object(
+                supervision_repair,
+                "verify",
+                return_value={"status": "verification_pending", "verification": verification},
+            ),
+            patch.object(original_resume, "poll", return_value={"status": "queued"}) as resume,
+        ):
+            outcome = supervision_repair_followup.poll(self.config, now=self.now)
+        resume.assert_called_once_with(self.config, self.incident, deployment=proof, now=self.now)
+        self.assertEqual(outcome["original_resume"], {"status": "queued"})
+        self.assertEqual(outcome["verification"]["mainline_verified"]["status"], "pending")
 
     def configure_bridge(self, source):
         self.fixture.repo["github_account"] = "bot"

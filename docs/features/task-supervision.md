@@ -618,6 +618,20 @@ started after the first request is still running under its active lease and
 attests the exact repair source revision. `mainline_verified` remains a separate
 stage and depends on GitHub merge evidence.
 
+With `self_repair` and the deployment bridge enabled, verified deployment
+allows one native retry of each associated original attempt. Before it starts,
+Robert rechecks the original source and authorization, process exit, remote
+publication evidence, and the exact running build. Pre-publication review
+reuses its existing round and draft when that frozen request can be rebound.
+Closed, canceled, superseded, and unproven work are recorded with the reason
+automatic recovery did not proceed.
+
+Follow-up can close local recovery before the repair PR merges. Only verified
+delivery from the post-deployment original lineage counts as recovered. The
+original-workstream notice carries the repair result and positive delivery
+evidence or the reason it stopped. A failed or rolled-back installation records
+a separate notice and cannot authorize a retry.
+
 ## Verification and disabling recovery
 
 The executable offline simulation is separate from the unit suite:

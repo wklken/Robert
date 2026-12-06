@@ -687,6 +687,9 @@ def status(config, incident_id):
         if not link:
             return _proposal_status("not_found")
         verification = _state(conn, ("repair", link.get("repair_incident_id", incident_id), "verification"))
+        original_progress = _state(conn, ("repair", incident_id, "original_progress"))
+        if original_progress or link.get("repair_incident_id"):
+            verification["original_progress"] = original_progress or {"status": "pending"}
     return _proposal_status(
         link["status"],
         **{key: item for key, item in link.items() if key != "status"},
