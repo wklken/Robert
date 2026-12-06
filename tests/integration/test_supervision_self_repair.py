@@ -4,20 +4,22 @@ import json
 import sys
 import time
 from datetime import datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 from tests.support import PACKAGE_ROOT  # noqa: F401
 from robert_agent.adapters.processes import attempt as attempt_process
 from robert_agent.configuration.command import validate_config
 from robert_agent.delivery.application.review_publication import Publication
-from robert_agent.execution.application import monitor
+from robert_agent.execution.application import evidence, monitor
 from robert_agent.execution.controller_failure import observe_native_crash
 from robert_agent.foundation.contracts.execution import CONTROLLER_FAILURE_STATUS
 from robert_agent.supervision import diagnosis, store
 from robert_agent.supervision.application import checks
 from robert_agent.workflows.maintenance import repair
 from robert_agent.workflows.pre_pr_review import coordinator
-from robert_agent.workflows.review.coordinator import same_revision
+from robert_agent.workflows.review import coordinator as review
 from tests.support import database
 from tests.support.pre_pr_publication import PrePRPublicationFixture
 
@@ -158,7 +160,8 @@ class SupervisionSelfRepairTests(PrePRPublicationFixture):
         later = datetime.fromisoformat(driver.store.now()) + timedelta(seconds=2)
         self.assertEqual(diagnosis.poll(config, now=later)["status"], "cooldown")
         policy["self_repair"] = False
-        self.assertEqual(repair.propose(config, incident["incident_id"])["status"], "disabled")
+        self.assertEqual(repair.poll(config)["status"], "disabled")
+        self.assertEqual(repair.propose(config, incident["incident_id"])["status"], "no_current_repair_diagnosis")
         policy["self_repair"] = True
         with patch.object(
             repair, "probe_restricted_launcher", return_value={"ok": True, "status": "restricted"}
@@ -224,7 +227,7 @@ class SupervisionSelfRepairTests(PrePRPublicationFixture):
             self.assertRaises(KeyError),
             observe_native_crash(self.db, driver.task_id, driver.attempt_id),
         ):
-            same_revision({}, {"state": "open", "head": {"sha": "untrusted"}})
+            review.same_revision({}, {"state": "open", "head": {"sha": "untrusted"}})
         self.assertEqual(repair.poll(config)["status"], "idle")
         with database.connect(self.db) as conn:
             self.assertIsNone(
@@ -241,3 +244,135 @@ class SupervisionSelfRepairTests(PrePRPublicationFixture):
         incident = self.record_failure(driver, config)
         self.finish_diagnosis(config, incident["incident_id"])
         self.assertEqual(repair.propose(config, incident["incident_id"])["status"], "no_current_repair_diagnosis")
+
+    def add_stale_inbox(self, incident_id, *, diagnosed=False):
+        with database.connect(self.db) as conn:
+            for index in range(40):
+                stale = f"a-stale-{index:03}"
+                conn.execute(
+                    """INSERT INTO supervision_incidents (
+                       incident_id,scope_type,scope_id,rule_id,status,reason_code,severity,evidence_json,
+                       expected_progress_json,first_observed_at,last_observed_at)
+                       SELECT ?,scope_type,?,rule_id,status,reason_code,severity,evidence_json,
+                              expected_progress_json,'2026-01-01','2026-01-01'
+                       FROM supervision_incidents WHERE incident_id=?""",
+                    (stale, stale, incident_id),
+                )
+                if diagnosed:
+                    conn.execute(
+                        """INSERT INTO supervision_checkpoints(scope_type,scope_id,rule_id,updated_at,metadata_json)
+                           SELECT scope_type,?,rule_id,'2026-01-01',metadata_json FROM supervision_checkpoints
+                           WHERE scope_type='diagnosis' AND scope_id=? AND rule_id='analysis'""",
+                        (stale, incident_id),
+                    )
+
+    def test_stale_backlog_cannot_starve_diagnosis_proposal_or_sibling(self):
+        driver, _remote = self.setup_publication()
+        self.crashed_review(driver)
+        config = self.config_for_repair()
+        incident = self.record_failure(driver, config)
+        incident_id = incident["incident_id"]
+        self.add_stale_inbox(incident_id)
+        self.assertNotEqual(diagnosis.poll(config)["status"], "launched")
+        self.finish_diagnosis(config, incident_id)
+        with database.connect(self.db) as conn:
+            conn.execute("DELETE FROM supervision_incidents WHERE incident_id LIKE 'a-stale-%'")
+        self.add_stale_inbox(incident_id, diagnosed=True)
+        with patch.object(repair, "probe_restricted_launcher", return_value={"ok": True, "status": "restricted"}):
+            for _ in range(4):
+                result = repair.poll(config)
+                if result["status"] == "activated":
+                    break
+        self.assertEqual(result["status"], "activated", result)
+        sibling = self.replicate_terminal_failure(driver, config, "sibling")
+        for _ in range(4):
+            linked = repair.poll(config)
+            if linked["status"] == "related":
+                break
+        self.assertEqual(linked["status"], "related", linked)
+        self.assertEqual(repair.status(config, sibling)["work_item_id"], result["work_item_id"])
+
+    def test_previous_canceled_repair_repository_cannot_own_a_new_repair(self):
+        driver, _remote = self.setup_publication()
+        self.crashed_review(driver)
+        config = self.config_for_repair()
+        incident = self.record_failure(driver, config)
+        self.finish_diagnosis(config, incident["incident_id"])
+        with patch.object(repair, "probe_restricted_launcher", return_value={"ok": True, "status": "restricted"}):
+            old = repair.poll(config)
+        self.assertEqual(old["status"], "activated", old)
+        with database.connect(self.db) as conn:
+            conn.execute(
+                "UPDATE work_items SET canceled_at=? WHERE work_item_id=?", (driver.store.now(), old["work_item_id"])
+            )
+            conn.execute(
+                """INSERT INTO repos(repo_id,full_name,github_account,default_base_branch,repo_root,worktree_root)
+                   SELECT 'maintenance','example/maintenance',github_account,default_base_branch,repo_root,worktree_root
+                   FROM repos WHERE full_name='example/backend'"""
+            )
+        old_sibling = self.replicate_terminal_failure(driver, config, "old-sibling")
+        self.assertEqual(repair.poll(config)["status"], "repair_canceled")
+        self.assertEqual(repair.status(config, old_sibling)["status"], "repair_canceled")
+        config["repos"].append({**config["repos"][0], "full_name": "example/maintenance"})
+        config["supervision"]["repair"]["repository"] = "example/maintenance"
+        sibling = self.replicate_terminal_failure(driver, config, "new-sibling")
+        self.finish_diagnosis(config, sibling)
+        with patch.object(repair, "probe_restricted_launcher", return_value={"ok": True, "status": "restricted"}):
+            new = repair.poll(config)
+        self.assertEqual(new["status"], "activated", new)
+        self.assertNotEqual(new["root_key"], old["root_key"])
+        self.assertNotEqual(new["work_item_id"], old["work_item_id"])
+
+    def test_running_coordinator_retains_its_startup_source_digest(self):
+        driver, _remote = self.setup_publication()
+        source = Path(review.__file__).resolve()
+        old_digest = sha256(source.read_bytes()).hexdigest()
+        read_bytes = Path.read_bytes
+        changed = False
+
+        def read_source(path):
+            if path == source and changed:
+                return b"# changed module installed while the old process was running\n"
+            return read_bytes(path)
+
+        with (
+            patch.object(Path, "read_bytes", read_source),
+            self.assertRaises(KeyError),
+            observe_native_crash(self.db, driver.task_id, driver.attempt_id),
+        ):
+            changed = True
+            review.same_revision({}, {"state": "open", "head": {"sha": "untrusted"}})
+        config = self.config_for_repair()
+        incident = self.record_failure(driver, config)
+        self.assertEqual(incident["evidence"]["controller_failure"]["source_sha256"], old_digest)
+
+    def test_unavailable_startup_source_cannot_create_a_controller_receipt(self):
+        driver, _remote = self.setup_publication()
+        source = Path(review.__file__).resolve()
+        read_bytes = Path.read_bytes
+
+        def read_source(path):
+            if path == source:
+                raise FileNotFoundError(path)
+            return read_bytes(path)
+
+        with (
+            patch.object(Path, "read_bytes", read_source),
+            self.assertRaises(KeyError),
+            observe_native_crash(self.db, driver.task_id, driver.attempt_id),
+        ):
+            review.same_revision({}, {"state": "open", "head": {"sha": "untrusted"}})
+        config = self.config_for_repair()
+        incident = self.record_failure(driver, config)
+        self.assertEqual(incident["reason_code"], "execution_failed")
+        self.assertIsNone(incident["evidence"].get("controller_failure"))
+
+    def test_positive_native_checkpoint_keeps_existing_decision_recovery(self):
+        driver, _remote = self.setup_publication()
+        self.crashed_review(driver)
+        config = self.config_for_repair()
+        with patch.object(evidence, "_pre_pr_deadline_checkpoint", return_value=True):
+            incident = self.record_failure(driver, config)
+        self.assertEqual(incident["reason_code"], "execution_failed")
+        self.assertEqual(incident["evidence"]["failure_status"], "waiting_for_model_decision")
+        self.assertEqual(diagnosis.poll(config)["status"], "idle")

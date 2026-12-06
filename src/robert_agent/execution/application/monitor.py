@@ -298,23 +298,7 @@ def supervise_running_attempts(
                     },
                 )
                 continue
-        if (
-            process_status["status"] == "dead"
-            and allow_recovery
-            and self_repair_enabled(config_result.get("supervision", {}))
-            and (metadata.get("dispatch") or {}).get("model_coordinator") is True
-            and isinstance(crash := metadata.get("controller_failure"), dict)
-            and not metadata.get("submission_validation")
-            and not received_result
-        ):
-            status = {
-                **process_status,
-                "ok": False,
-                "status": CONTROLLER_FAILURE_STATUS,
-                "terminate": False,
-                "controller_failure": crash,
-            }
-        elif process_status["status"] == "dead" and allow_recovery:
+        if process_status["status"] == "dead" and allow_recovery:
             if not evidence.inspection_due(metadata.get("inspection_retry", {}), run_now):
                 continue
             worktree_row = db_records.first(db_read_attempts.find_worktree_path_by_attempt_id(conn, attempt_id))
@@ -330,6 +314,17 @@ def supervise_running_attempts(
                 continue
             if not _supervision_observation_current(conn, attempt_id, task_id, snapshot, received_result, run_now):
                 continue
+            # The generic native checkpoint reports round existence. Keep stronger
+            # recovery evidence, including a verified candidate or new PR revision.
+            crash = metadata.get("controller_failure")
+            controller_crash = (
+                recovery.get("reason_code") == "native_review_checkpoint"
+                and self_repair_enabled(config_result.get("supervision", {}))
+                and (metadata.get("dispatch") or {}).get("model_coordinator") is True
+                and isinstance(crash, dict)
+                and not metadata.get("submission_validation")
+                and not received_result
+            )
             if recovery["status"] == "orphaned_command_running" and status["status"] != "failed_timeout":
                 supervised += 1
                 metadata["supervise"] = {
@@ -347,7 +342,8 @@ def supervise_running_attempts(
                 recovery.get("transport_failure") and transport_failure_count >= MAX_TRANSPORT_RESUMES
             )
             if (
-                recovery["status"] in {"recoverable_progress", "transport_interrupted", "rate_limited"}
+                not controller_crash
+                and recovery["status"] in {"recoverable_progress", "transport_interrupted", "rate_limited"}
                 and not transport_exhausted
                 and data_dir is not None
                 and db_path is not None
@@ -527,6 +523,14 @@ def supervise_running_attempts(
                     "reason_code": category,
                     "safe_error": "Worker stopped: " + category,
                     "required_action": "Repair the reported cause, then retry the task.",
+                }
+            if controller_crash:
+                status = {
+                    **process_status,
+                    "ok": False,
+                    "status": CONTROLLER_FAILURE_STATUS,
+                    "terminate": False,
+                    "controller_failure": crash,
                 }
         elif process_status["status"] == "dead":
             status = {

@@ -505,9 +505,12 @@ provide no such evidence. Older worker logs do not supply a crash receipt.
 The diagnostic command receives the bounded crash location, exception class,
 and task and attempt identity. A current `product_defect` diagnosis with
 `repair_task` can enter the same maintenance policy and launcher checks shown
-above. Incidents from the same crash location and source version share a
-maintenance item. The original task stays failed until its own progress can be
-verified.
+above. The controller captures the source version at startup. Incidents from
+the same crash location and source version share a maintenance item in the
+configured maintenance repository. Canceling that item stops work on that
+repair. The original task stays failed until its own progress can be verified.
+An explicit `robert supervisor repair-propose` command can also use a current
+advisory diagnosis saved under the legacy maintenance path.
 
 The probe also checks read access to the controller's GitHub CLI stores
 (`~/.config/gh`, `GH_CONFIG_DIR`, and `XDG_CONFIG_HOME/gh`), Git credential files

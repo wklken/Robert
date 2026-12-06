@@ -147,15 +147,17 @@ def _analysis_key(target):
 
 
 def _cooldown_key(target):
-    identity = ["self_repair", target["repair_root"]] if "repair_root" in target else target["lineage"]
+    identity = (
+        ["self_repair", target["repair_repository"], target["repair_root"]]
+        if "repair_repository" in target
+        else target["lineage"]
+    )
     return "diagnostic", _digest(identity), "cooldown"
 
 
-def _targets(conn, now, *, self_repair=False):
+def _targets(conn, now):
     cutoff = now.astimezone(timezone.utc).isoformat()
-    incidents = db_read_supervision_incidents.find_for_targets(conn, cutoff, self_repair=self_repair)
-    if self_repair:
-        return [target for row in incidents if (target := _self_repair_target(conn, row)) is not None]
+    incidents = db_read_supervision_incidents.find_for_targets(conn, cutoff)
     candidates = db_read_supervision_checkpoints.find_for_targets(conn, cutoff)
     return [_target(row, "incident") for row in incidents] + [_target(row, "checkpoint") for row in candidates]
 
@@ -244,19 +246,24 @@ def current_self_repair_failure(conn, row):
     return _controller_failure(conn, target, _read_subject(conn, target))
 
 
-def _self_repair_target(conn, row):
+def _self_repair_target(conn, row, repository):
     failure = current_self_repair_failure(conn, row)
     if failure is None:
         return None
-    return {**_target(row, "incident"), "repair_root": _digest(failure["controller_failure"])}
+    return {
+        **_target(row, "incident"),
+        "repair_root": _digest(failure["controller_failure"]),
+        "repair_repository": repository,
+    }
 
 
-def _repair_candidate_already_handled(conn, cooldown):
+def _repair_candidate_already_handled(conn, target, cooldown):
+    repository = target["repair_repository"]
+    if supervision_store.self_repair_owner(conn, repository, _digest([repository, target["repair_root"]])):
+        return True
     owner = cooldown.get("self_repair_candidate")
     if owner is None:
         return False
-    if _checkpoint(conn, ("repair", owner["id"], "engineering")):
-        return True
     analysis = _checkpoint(conn, _analysis_key(owner))
     return analysis.get("status") == "succeeded" and analysis.get("input_generation") == _digest(_snapshot(conn, owner))
 
@@ -267,9 +274,12 @@ def _snapshot(conn, target):
         return None
     if "repair_root" in target:
         failure = _controller_failure(conn, target, subject)
-        if failure is None or _digest(failure["controller_failure"]) != target["repair_root"]:
+        repository = target.get("repair_repository")
+        if failure is None or not repository or _digest(failure["controller_failure"]) != target["repair_root"]:
             return None
-        return _safe({"observation": {"reason_code": CONTROLLER_FAILURE_STATUS, **failure}}, -1)
+        return _safe(
+            {"observation": {"reason_code": CONTROLLER_FAILURE_STATUS, "repair_repository": repository, **failure}}, -1
+        )
     task, item, attempt = _task_context(conn, target)
     if target["scope_type"] == "task" and not task:
         return None
@@ -283,18 +293,20 @@ def _snapshot(conn, target):
     return _safe(facts, -1)
 
 
-def current_self_repair_diagnosis(conn, incident):
+def current_self_repair_diagnosis(conn, incident, repository):
     """Require the current independent failure proof and its bound advisory recommendation."""
-    target = _self_repair_target(conn, incident) if incident else None
+    target = _self_repair_target(conn, incident, repository) if incident else None
     if target is None:
         return None
     if _checkpoint(conn, _cooldown_key(target)).get("self_repair_candidate") != target:
         return None
     analysis = _checkpoint(conn, _analysis_key(target))
     bundle = analysis.get("bundle") or {}
+    snapshot = _snapshot(conn, target)
     if (
         analysis.get("status") != "succeeded"
-        or analysis.get("input_generation") != _digest(_snapshot(conn, target))
+        or snapshot is None
+        or analysis.get("input_generation") != _digest(snapshot)
         or bundle.get("input_generation") != analysis.get("input_generation")
         or bundle.get("bundle_id") != analysis.get("bundle_id")
         or bundle.get("bundle_sha256") != analysis.get("bundle_sha256")
@@ -308,7 +320,7 @@ def current_self_repair_diagnosis(conn, incident):
     except (ValueError, KeyError):
         return None
     if output.get("diagnosis_class") == "product_defect" and output.get("recommended_action") == "repair_task":
-        return output, target["repair_root"]
+        return output, target["repair_root"], snapshot["observation"]["controller_failure"]
     return None
 
 
@@ -610,7 +622,7 @@ def _claim(db_path, profile, target, packet, packet_bytes, now):
             return None, "rate_limited"
         key = _cooldown_key(target)
         cooldown = _checkpoint(conn, key)
-        if "repair_root" in target and _repair_candidate_already_handled(conn, cooldown):
+        if "repair_repository" in target and _repair_candidate_already_handled(conn, target, cooldown):
             return None, "cooldown"
         last = supervision_rules.timestamp(cooldown.get("claimed_at"))
         if last is not None and now < last + timedelta(seconds=profile["cooldown_seconds"]):
@@ -703,13 +715,29 @@ def poll(config, *, now=None):
                     return _status("checking_previous", previous["target"])
                 if _provider_wait(runner, current):
                     return {**_status("provider_cooldown"), "retry_at": runner["provider_not_before"]}
-                targets = _targets(conn, current, self_repair=decide)
+                targets = [] if decide else _targets(conn, current)
+            if decide:
+                repository = settings["repair"]["repository"].casefold()
+                with _write(db_path) as conn:
+                    rows = supervision_store.scan_repair_inbox(
+                        conn,
+                        repository,
+                        "diagnosis",
+                        lambda after, limit: db_read_supervision_incidents.find_for_targets(
+                            conn, current.astimezone(timezone.utc).isoformat(), after=after, limit=limit
+                        ),
+                        limit=32,
+                        now=current,
+                    )
+                with closing(_connect(db_path, readonly=True)) as conn:
+                    db_transactions.begin(conn, immediate=False)
+                    targets = [target for row in rows if (target := _self_repair_target(conn, row, repository))]
             rejected = None
             for target in targets:
                 with closing(_connect(db_path, readonly=True)) as conn:
                     db_transactions.begin(conn, immediate=False)
                     cooldown = _checkpoint(conn, _cooldown_key(target))
-                    if decide and _repair_candidate_already_handled(conn, cooldown):
+                    if decide and _repair_candidate_already_handled(conn, target, cooldown):
                         continue
                     last = supervision_rules.timestamp(cooldown.get("claimed_at"))
                     if last is not None and current < last + timedelta(seconds=profile["cooldown_seconds"]):

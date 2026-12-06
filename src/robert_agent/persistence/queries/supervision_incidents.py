@@ -15,6 +15,7 @@ from sqlalchemy import (
     null,
     case,
     func,
+    or_,
     tuple_,
     LABEL_STYLE_NONE,
 )
@@ -66,7 +67,7 @@ def find_for_execution_recovery(conn, task_id, lineage):
     return statements.read(conn, query1, {"p0": task_id, "p1": lineage})
 
 
-def find_for_targets(conn, cutoff, *, self_repair=False):
+def find_for_targets(conn, cutoff, *, after=None, limit=32):
     table1 = tables["supervision_incidents"].alias("i")
     table2 = tables["supervision_checkpoints"].alias("c")
     query3 = (
@@ -114,22 +115,27 @@ def find_for_targets(conn, cutoff, *, self_repair=False):
             table1.c["first_observed_at"].asc(),
             table1.c["incident_id"].asc(),
         )
-        .limit(sql_constant(32))
+        .limit(limit)
         .correlate_except(table1, table2)
         .set_label_style(LABEL_STYLE_NONE)
     )
-    if self_repair:
+    if after is not None:
         link = tables["supervision_checkpoints"].alias("repair_link")
-        query3 = query3.where(
-            table1.c.reason_code == CONTROLLER_FAILURE_STATUS,
-            table1.c.rule_id == "execution_failed",
-            ~select(1)
-            .where(
-                link.c.scope_type == "repair",
-                link.c.scope_id == table1.c.incident_id,
-                link.c.rule_id.in_(("engineering", "related")),
+        query3 = (
+            query3.where(
+                table1.c.reason_code == CONTROLLER_FAILURE_STATUS,
+                table1.c.rule_id == "execution_failed",
+                table1.c.incident_id > after,
+                ~select(1)
+                .where(
+                    link.c.scope_type == "repair",
+                    link.c.scope_id == table1.c.incident_id,
+                    link.c.rule_id.in_(("engineering", "related")),
+                )
+                .exists(),
             )
-            .exists(),
+            .order_by(None)
+            .order_by(table1.c.incident_id)
         )
     return statements.read(conn, query3, {"p0": cutoff})
 
@@ -175,7 +181,15 @@ def find_record_by_incident_id(conn, incident_id):
     return statements.read(conn, query1, {"p0": incident_id})
 
 
-def find_for_poll(conn, *, self_repair=False):
+def _repair_recommendation(analysis):
+    return and_(
+        func.json_extract(analysis.c.metadata_json, "$.status") == "succeeded",
+        func.json_extract(analysis.c.metadata_json, "$.diagnosis.diagnosis_class") == "product_defect",
+        func.json_extract(analysis.c.metadata_json, "$.diagnosis.recommended_action") == "repair_task",
+    )
+
+
+def find_for_poll(conn):
     table1 = tables["supervision_incidents"].alias("i")
     table2 = tables["supervision_checkpoints"].alias("d")
     table3 = tables["supervision_checkpoints"].alias("r")
@@ -210,17 +224,7 @@ def find_for_poll(conn, *, self_repair=False):
                     ]
                 ),
                 table3.c["scope_id"].is_(null()),
-                func.json_extract(table2.c["metadata_json"], sql_constant("$.status")) == sql_constant("succeeded"),
-                func.json_extract(
-                    table2.c["metadata_json"],
-                    sql_constant("$.diagnosis.diagnosis_class"),
-                )
-                == sql_constant("product_defect"),
-                func.json_extract(
-                    table2.c["metadata_json"],
-                    sql_constant("$.diagnosis.recommended_action"),
-                )
-                == sql_constant("repair_task"),
+                _repair_recommendation(table2),
             )
         )
         .order_by(table2.c["updated_at"].asc(), table1.c["incident_id"].asc())
@@ -228,8 +232,6 @@ def find_for_poll(conn, *, self_repair=False):
         .correlate_except(table1, table2, table3)
         .set_label_style(LABEL_STYLE_NONE)
     )
-    if self_repair:
-        query4 = query4.where(table1.c.reason_code == CONTROLLER_FAILURE_STATUS, table1.c.rule_id == "execution_failed")
     return statements.read(conn, query4, {})
 
 
@@ -287,26 +289,38 @@ def current_controller_failure(conn, task_id, attempt_id):
     return statements.read(conn, stmt)
 
 
-def find_self_repair_siblings(conn, repository):
-    """Find unresolved controller incidents with an existing same-site maintenance item."""
+def find_self_repair_proposals(conn, repository, after, limit):
+    """Page new engineering proposals and same-site relationships in one inbox."""
     incident, checkpoint = (tables[name] for name in ("supervision_incidents", "supervision_checkpoints"))
     link = checkpoint.alias("engineering_link")
+    analysis = checkpoint.alias("diagnosis_analysis")
     stmt = (
         select(incident.c.incident_id)
         .where(
             incident.c.scope_type == "task",
             incident.c.rule_id == "execution_failed",
             incident.c.reason_code == CONTROLLER_FAILURE_STATUS,
+            incident.c.incident_id > after,
             incident.c.status.in_((IncidentStatus.OPEN, IncidentStatus.DIAGNOSING, IncidentStatus.NEEDS_ATTENTION)),
-            select(1)
-            .where(
-                link.c.scope_type == "repair",
-                link.c.rule_id == "engineering",
-                func.json_extract(link.c.metadata_json, "$.repository") == repository,
-                func.json_extract(link.c.metadata_json, "$.controller_failure")
-                == func.json_extract(incident.c.evidence_json, "$.controller_failure"),
-            )
-            .exists(),
+            or_(
+                select(1)
+                .where(
+                    link.c.scope_type == "repair",
+                    link.c.rule_id == "engineering",
+                    func.json_extract(link.c.metadata_json, "$.repository") == repository,
+                    func.json_extract(link.c.metadata_json, "$.controller_failure")
+                    == func.json_extract(incident.c.evidence_json, "$.controller_failure"),
+                )
+                .exists(),
+                select(1)
+                .where(
+                    analysis.c.scope_type == "diagnosis",
+                    analysis.c.scope_id == incident.c.incident_id,
+                    analysis.c.rule_id == "analysis",
+                    _repair_recommendation(analysis),
+                )
+                .exists(),
+            ),
             ~select(1)
             .where(
                 checkpoint.c.scope_type == "repair",
@@ -315,8 +329,8 @@ def find_self_repair_siblings(conn, repository):
             )
             .exists(),
         )
-        .order_by(incident.c.first_observed_at, incident.c.incident_id)
-        .limit(16)
+        .order_by(incident.c.incident_id)
+        .limit(limit)
     )
     return statements.read(conn, stmt)
 

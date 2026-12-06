@@ -13,6 +13,7 @@ from robert_agent.persistence.stores import supervision_incidents as db_write_su
 from robert_agent.persistence.queries import schema_migrations as db_read_schema_migrations
 from robert_agent.persistence.queries import sqlite_master as db_read_sqlite_master
 from robert_agent.persistence.queries import tasks as db_read_tasks
+from robert_agent.persistence.queries import work_items as db_read_work_items
 
 import json
 from uuid import uuid4
@@ -67,6 +68,39 @@ def get_checkpoint(conn, scope_type, scope_id, rule_id):
 def update_checkpoint(conn, scope_type, scope_id, rule_id, *, now, metadata):
     """Replace metadata owned by a named checkpoint without replacing its observation."""
     db_write_supervision_checkpoints.update_checkpoint(conn, scope_type, scope_id, rule_id, now, _json(metadata))
+
+
+def scan_repair_inbox(conn, repository, lane, fetch, *, limit, now):
+    """Advance a bounded keyset page under the caller's short writer transaction."""
+    key = ("repair_scan", repository, lane)
+    cursor = (get_checkpoint(conn, *key) or {}).get("metadata", {}).get("after", "")
+    rows = fetch(cursor, limit)
+    next_cursor = rows[-1]["incident_id"] if len(rows) == limit else ""
+    if next_cursor != cursor:
+        update_checkpoint(conn, *key, metadata={"after": next_cursor}, now=now.isoformat())
+    return rows
+
+
+def self_repair_owner(conn, repository, root_key):
+    """Read the canonical checkpoint only through its matching system work item."""
+    item = db_records.first(
+        db_read_work_items.find_record_by_creation_idempotency_key(conn, "supervision-repair:" + root_key)
+    )
+    if not item or item["created_by"] != "system:supervisor":
+        return None
+    owner = json.loads(item["metadata_json"]).get("supervision_repair") or {}
+    if owner.get("root_key") != root_key or owner.get("repository") != repository or not owner.get("incident_id"):
+        return None
+    incident_id = owner["incident_id"]
+    link = (get_checkpoint(conn, "repair", incident_id, "engineering") or {}).get("metadata", {})
+    if (
+        link.get("root_key") != root_key
+        or link.get("repository") != repository
+        or link.get("work_item_id") != item["work_item_id"]
+        or link.get("repo_id") != item["repo_id"]
+    ):
+        return None
+    return incident_id, link, item["canceled_at"] is not None
 
 
 def _record_observation(conn, key, observation, now):
