@@ -168,6 +168,47 @@ before relying on unattended delivery.
 工具从 OpenClaw 运行时读取企微账号、会话和发送者，Robert 按现有绑定和仓库授权核验。
 企微回调和引用确认复用同一个持久化草稿；重复确认沿用既有状态。卡片不可用时，文本草稿仍可引用确认。
 
+### 维护和同步 Agent 指令
+
+[Robert 企微助手指令](../../deploy/openclaw/AGENTS.md)定义了 Agent 角色、自然语言操作、
+工具选择和本机运维命令。更新 Robert 工具或命令时，一并核对和更新这份指令。
+同步只维护 OpenClaw 工作区 `AGENTS.md` 中标记的 Robert 区段，保留已有内容。
+企微 Agent 需在普通对话中加载工作区 `AGENTS.md`，保存与同步后下一轮即可读取。
+
+先启用上面的企微工具。使用 OpenClaw 服务账户操作，找到该企微 Agent 实际使用的
+OpenClaw 工作区。该工作区应已有一个可读写的普通 `AGENTS.md` 文件。
+使用稳定、受信任的 Robert 部署 checkout 保存下面的源文件和同步脚本。
+首次同步或手动同步可在 Robert 仓库根目录运行。
+
+```bash
+robert_working_dir="$PWD"
+robert_openclaw_workspace="/实际的/OpenClaw/workspace"
+python3 "$robert_working_dir/deploy/openclaw/sync-agents.py" "$robert_openclaw_workspace"
+```
+
+在使用 systemd 用户服务的 Linux 主机上，可继续配置启动和文件变更时的自动同步。
+
+```bash
+robert_xdg_config="${XDG_CONFIG_HOME:-$HOME/.config}"
+robert_sync_config="$robert_xdg_config/robert/openclaw-sync"
+mkdir -p "$robert_sync_config" "$robert_xdg_config/systemd/user"
+ln -sT "$robert_working_dir/deploy/openclaw" "$robert_sync_config/source"
+ln -sT "$robert_openclaw_workspace" "$robert_sync_config/workspace"
+install -m 0644 "$robert_working_dir"/deploy/openclaw/robert-openclaw-agents-sync.{path,service} \
+  "$robert_xdg_config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now robert-openclaw-agents-sync.path robert-openclaw-agents-sync.service
+```
+
+修改源文件或把包含新指令的提交部署到该 checkout 后，自动同步会刷新 Robert 区段。
+换工作区或 checkout 时，更新对应链接并重启这两个用户单元。
+验证当前内容可在同一个 shell 运行以下命令。重复执行同步不会重写已经一致的文件。
+
+```bash
+python3 "$robert_working_dir/deploy/openclaw/sync-agents.py" --check "$robert_openclaw_workspace"
+journalctl --user -u robert-openclaw-agents-sync.service -n 20 --no-pager
+```
+
 ## 交付小票通知
 
 可以让 Robert 为每项关键交付各生成一张 PNG，通过已有的 OpenClaw 目标集中发送。

@@ -1,0 +1,9 @@
+[Unit]
+Description=Synchronize Robert instructions into the OpenClaw agent workspace
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B "%E/robert/openclaw-sync/source/sync-agents.py" "%E/robert/openclaw-sync/workspace"
+
+[Install]
+WantedBy=default.target

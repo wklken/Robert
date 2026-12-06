@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the Robert OpenClaw operator instructions
+
+[Path]
+PathChanged=%E/robert/openclaw-sync/source/AGENTS.md
+Unit=robert-openclaw-agents-sync.service
+
+[Install]
+WantedBy=default.target
