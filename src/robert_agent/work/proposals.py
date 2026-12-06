@@ -50,12 +50,15 @@ def github_source(repo, issue, allowed, *, in_progress_labels=()):
     }
 
 
-def tapd_source(project, item, terminal, allowed, *, allow_unbound=False, todo_states=()):
+def tapd_source(project, item, terminal, allowed, *, allow_unbound=False, allow_missing_owner=False, todo_states=()):
     routing, repository, label = tapd_policy.select_repository(item.labels, project["label_rules"])
+    if item.owners is None:
+        eligible_owner = allow_missing_owner and item.creator in allowed
+    else:
+        eligible_owner = all(owner in allowed for owner in item.owners)
     if (
         (not repository and not allow_unbound)
-        or item.owners is None
-        or any(owner not in allowed for owner in item.owners)
+        or not eligible_owner
         or item.archived is True
         or todo_states
         and item.status not in todo_states
@@ -84,7 +87,7 @@ def tapd_source(project, item, terminal, allowed, *, allow_unbound=False, todo_s
         "description_truncated": len(item.description) > 6000,
         "content_digest": digest([item.title, item.description]),
         "created_at": item.created,
-        "owners": sorted(item.owners),
+        "owners": sorted(item.owners) if item.owners is not None else None,
     }
     if allow_unbound and not repository:
         source["repository_candidates"] = [dict(rule) for rule in project["label_rules"]]

@@ -1,5 +1,6 @@
 """Proposal sources retain unbound candidates and exclude started work."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 import unittest
 from unittest.mock import Mock, patch
@@ -108,6 +109,28 @@ class ProposalSourceTests(unittest.TestCase):
             else []
         )
         self.assertEqual([row["external_id"] for row in self.discover()], ["15"])
+
+    def test_scheduled_tapd_discovers_and_refreshes_allowlisted_creators_with_omitted_owners(self):
+        self.config["proposer"]["tapd_todo_states"]["story"] = ["backlog", "open"]
+        backlog = self.ticket("12", status="backlog", owners=None, creator="alice")
+        outside_creator = replace(backlog, external_id="13", creator="bob")
+        assigned_elsewhere = replace(backlog, external_id="14", owners=("bob",))
+        assigned_to_operator = self.ticket("15", owners=("alice",))
+        self.client.recent_items.side_effect = lambda workspace, kind, **kwargs: (
+            [backlog, outside_creator, assigned_elsewhere, assigned_to_operator] if kind == "story" else []
+        )
+        candidate, assigned = self.discover()
+        self.assertEqual((candidate["external_id"], candidate["owners"]), ("12", None))
+        self.assertEqual((assigned["external_id"], assigned["owners"]), ("15", ["alice"]))
+
+        self.client.get_item.return_value = backlog
+        self.client.ticket_comments.return_value = []
+        clients = {"tapd.example.test/101": self.client}
+        current, _ = proposal_sources.refresh(self.config, self.repo, candidate, clients=clients)
+        self.assertEqual(current, candidate)
+
+        self.client.get_item.return_value = replace(backlog, owners=("bob",))
+        self.assertEqual(proposal_sources.refresh(self.config, self.repo, candidate, clients=clients), (None, None))
 
     def test_linked_open_pull_request_excludes_issue_and_lookup_failure_marks_scope_partial(self):
         stats = {"failed_scopes": [], "failed_evaluations": 0}

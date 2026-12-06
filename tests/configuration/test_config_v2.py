@@ -145,10 +145,24 @@ class ConfigV2Tests(ConfigV2Fixture):
         self.assertEqual(settings["diagnosis"]["cooldown_seconds"], 600)
         self.assertEqual(settings["recovery"]["allowed_actions"], ["audit_retry"])
         self.assertEqual(settings["repair"]["mode"], "backlog")
+        self.assertIs(settings["repair"]["self_repair"], False)
         self.assertEqual(settings["repair"]["allowed_actions"], [])
         self.assertEqual(settings["build_manifest"], "/tmp/build.json")
         self.config["supervision"]["diagnosis"]["environment_allowlist"] = ["GH_TOKEN"]
         self.assertIn("prohibited", self.validate()["safe_error"])
+
+    def test_self_repair_is_a_strict_boolean_in_packaged_configuration(self):
+        self.config["supervision"] = {
+            "mode": "decide",
+            "decision": {"command": ["/usr/bin/false"]},
+            "diagnosis": {"command": ["/usr/bin/false"]},
+            "repair": {"repository": "example/test", "self_repair": True},
+        }
+        result = self.validate()
+        self.assertTrue(result["ok"], result)
+        self.assertIs(result["supervision"]["repair"]["self_repair"], True)
+        self.config["supervision"]["repair"]["self_repair"] = "true"
+        self.assertIn("self_repair", self.validate()["safe_error"])
 
     def test_continuous_supervision_defaults_and_nullable_profiles_are_preserved(self):
         from robert_agent.configuration.supervision import DEFAULTS

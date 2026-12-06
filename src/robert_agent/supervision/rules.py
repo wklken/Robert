@@ -1,7 +1,11 @@
 """Pure supervision rules over a bounded snapshot of controller and task facts."""
 
 from robert_agent.foundation.contracts.delivery import AuditStatus, PublicationStatus
-from robert_agent.foundation.contracts.execution import AttemptStatus, RUNNING_ATTEMPT_STATUSES
+from robert_agent.foundation.contracts.execution import (
+    AttemptStatus,
+    CONTROLLER_FAILURE_STATUS,
+    RUNNING_ATTEMPT_STATUSES,
+)
 from robert_agent.foundation.contracts.work import (
     ACTIVE_TASK_LIFECYCLES,
     TERMINAL_TASK_LIFECYCLES,
@@ -564,6 +568,9 @@ def _execution_failure(facts, emit, now, grace):
     }
     if facts.get("attempt_failure") == "failed_timeout" and not _old_enough(now, facts.get("finished_at"), grace):
         return emit("expected_wait", "worker_recovery_grace", evidence, expect)
+    if facts.get("attempt_failure") == CONTROLLER_FAILURE_STATUS and facts.get("controller_failure"):
+        evidence["controller_failure"] = facts["controller_failure"]
+        return emit("confirmed", CONTROLLER_FAILURE_STATUS, evidence, expect)
     return emit("confirmed", "execution_failed", evidence, expect)
 
 

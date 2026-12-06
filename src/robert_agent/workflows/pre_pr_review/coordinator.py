@@ -19,6 +19,7 @@ from robert_agent.delivery.application import submission, validation, audit, rev
 from robert_agent.delivery.lock import task_publication_lock
 from robert_agent.execution import retry, stage_evidence
 from robert_agent.execution.budgets import pipeline_timeout
+from robert_agent.execution.controller_failure import observe_native_crash
 from robert_agent.execution.stages import StageStopped, StageSuperseded, attempt_is_active, terminate_children
 from robert_agent.foundation import question_choices
 from robert_agent.foundation.contracts.execution import ModelRunStatus, ReviewReportMode
@@ -905,9 +906,9 @@ class Coordinator(ReviewStages):
             input_hash += "-" + generation
         if self.verification_retry:
             input_hash = report_sha + "-" + hashlib.sha256(input_hash.encode()).hexdigest()
-        stage_version, previous_version = 4, 1
+        stage_version, previous_versions = 4, (1,)
         if single_round.enabled(self):
-            stage_version, previous_version = (6, 3) if review_publication.enabled(self.plan) else (5, 2)
+            stage_version, previous_versions = (8, (6, 3)) if review_publication.enabled(self.plan) else (7, (5, 2))
         prompt_input = address_findings_input(
             {**self.manifest, "original_request": self.original_request},
             candidate_path,
@@ -922,7 +923,9 @@ class Coordinator(ReviewStages):
             "address-" + input_hash + ".md",
             render_prompt(prompt_input, stage_version=stage_version).text,
             stage="address_findings",
-            render_previous=lambda: render_prompt(prompt_input, stage_version=previous_version).text,
+            render_previous=lambda: (
+                render_prompt(prompt_input, stage_version=version).text for version in previous_versions
+            ),
         )
         pr_first = review_publication.enabled(self.plan)
         require_choices = pr_first or question_choices.PROMPT_MARKER in prompt.read_text(encoding="utf-8")
@@ -1554,9 +1557,10 @@ def main(argv=None):
     parser.add_argument("--attempt-id", required=True)
     parser.add_argument("--config")
     args = parser.parse_args(argv)
-    coordinator = Coordinator(args.db, args.task_id, args.attempt_id, config_path=args.config)
-    signal.signal(signal.SIGTERM, lambda *_args: coordinator.stopping.set())
-    coordinator.run()
+    with observe_native_crash(args.db, args.task_id, args.attempt_id):
+        coordinator = Coordinator(args.db, args.task_id, args.attempt_id, config_path=args.config)
+        signal.signal(signal.SIGTERM, lambda *_args: coordinator.stopping.set())
+        coordinator.run()
     return 0
 
 

@@ -666,6 +666,25 @@ def update_for_run(conn, value_1, attempt_id):
     return statements.write(conn, stmt, {"p0": value_1, "p1": attempt_id})
 
 
+def record_controller_failure(conn, task_id, attempt_id, failure):
+    attempt, task, stream = (tables[name] for name in ("attempts", "tasks", "workstreams"))
+    current_task = (
+        select(task.c.task_id)
+        .join(stream, stream.c.workstream_id == task.c.workstream_id)
+        .where(task.c.task_id == task_id, stream.c.active_task_id == task_id)
+    )
+    return statements.write(
+        conn,
+        update(attempt)
+        .where(
+            attempt.c.attempt_id == attempt_id,
+            attempt.c.task_id.in_(current_task),
+            func.json_type(attempt.c.metadata_json, "$.controller_failure").is_(None),
+        )
+        .values(metadata_json=func.json_set(attempt.c.metadata_json, "$.controller_failure", func.json(failure))),
+    )
+
+
 def insert_fixture(conn, rows):
     stmt = insert(tables["attempts"]).values(
         {

@@ -234,7 +234,10 @@ def update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id):
     stmt = (
         update(tables["wakeups"])
         .values({"status": sql_constant(WakeupStatus.CANCELED.value), "updated_at": bindparam("p0")})
-        .where((tables["wakeups"].c["wakeup_id"] == bindparam("p1")))
+        .where(
+            tables["wakeups"].c["wakeup_id"] == bindparam("p1"),
+            tables["wakeups"].c["status"] == WakeupStatus.PENDING,
+        )
     )
     return statements.write(conn, stmt, {"p0": run_now, "p1": wakeup_id})
 

@@ -95,6 +95,12 @@ def envelope(conn, notification_id, *, config=None, include_closed=False):
         "status": status,
     }
     context = records.first(notifications.find_message_context(conn, notification_id))
+    if (
+        kind == "supervision_repair_closeout"
+        and config is not None
+        and metadata.get("repair_repo_id") not in allowed_repo_ids(conn, config)
+    ):
+        metadata.pop("result_url", None)
     if kind == "supervision_decision_unavailable":
         # Older pending alerts contain workstream context and stderr. A global
         # service alert must stay generic even when replaying those records.

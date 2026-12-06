@@ -16,6 +16,13 @@ from tests.support.supervision_repair import RepairFixture
 
 
 class RepairTests(RepairFixture):
+    def test_decide_mode_keeps_explicit_legacy_repair_proposal(self):
+        self.config["supervision"]["mode"] = "decide"
+        self.assertEqual(self.repair.poll(self.config, now=self.when)["status"], "disabled")
+        created = self.repair.propose(self.config, self.incident_id, now=self.when)
+        self.assertEqual(created["status"], "backlog")
+        self.assertEqual(self.repair.propose(self.config, self.incident_id, now=self.when), created)
+
     def test_backlog_is_system_owned_and_idempotent_without_starting(self):
         first = self.repair.propose(self.config, self.incident_id, now=self.when)
         again = self.repair.propose(self.config, self.incident_id, now=self.when)

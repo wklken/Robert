@@ -33,6 +33,7 @@ from robert_agent.execution.stages import (
     terminate_children,
 )
 from robert_agent.execution.rounds import SLOT_STORES
+from robert_agent.execution.controller_failure import observe_native_crash
 from robert_agent.delivery.application import submission as worker_result
 from robert_agent.work import decision_owner
 from robert_agent.foundation import review_recipient
@@ -471,14 +472,11 @@ def main(argv=None):
     parser.add_argument("--attempt-id", required=True)
     args = parser.parse_args(argv)
 
-    coordinator = Coordinator(args.db, args.task_id, args.attempt_id)
-
-    def stop(_signum, _frame):
+    with observe_native_crash(args.db, args.task_id, args.attempt_id):
+        coordinator = Coordinator(args.db, args.task_id, args.attempt_id)
         # Finish any in-flight spawn and persist its identity before cleanup.
-        coordinator.stopping.set()
-
-    signal.signal(signal.SIGTERM, stop)
-    coordinator.run()
+        signal.signal(signal.SIGTERM, lambda *_: coordinator.stopping.set())
+        coordinator.run()
     return 0
 
 
