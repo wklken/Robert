@@ -61,6 +61,10 @@ def needs_poll(conn, canonical_id):
     return bool(records.first(queries.due_incident(conn, canonical_id)))
 
 
+def _retry_key(canonical_id, task_id):
+    return "repair_retry", canonical_id, task_id
+
+
 def _enabled(config):
     settings = (config or {}).get("supervision", {})
     return (
@@ -286,6 +290,8 @@ class _Recovery:
         if observed != (task, previous, native):
             raise _ResumeConflict("original_request_changed_during_reconciliation", "pending")
         _settled_actions(conn, self.task_id)
+        if repair._state(conn, _retry_key(self.canonical_id, self.task_id)):
+            raise _ResumeConflict("original_automatic_retry_already_requested")
         if prior := records.first(queries.previous_wakeup(conn, self.task_id)):
             metadata = json.loads(prior["metadata_json"])
             reason = (
@@ -298,6 +304,7 @@ class _Recovery:
             "repair_incident_id": self.canonical_id,
             "original_incident_id": self.incident_id,
             "original_task_id": self.task_id,
+            "requested_by": wakeup.SELF_REPAIR_ACTOR,
             "original_attempt_id": attempt_id,
             "lineage_key": incident["lineage_key"],
             "deployment_id": self.deployment["deployment_id"],
@@ -312,6 +319,16 @@ class _Recovery:
         return self.proof
 
     def record(self, conn, requested):
+        repair._store(
+            conn,
+            _retry_key(self.canonical_id, self.task_id),
+            {
+                "wakeup_id": requested["wakeup_id"],
+                "incident_id": self.incident_id,
+                "attempt_id": self.proof["original_attempt_id"],
+            },
+            self.now,
+        )
         repair._store(
             conn,
             ("repair", self.incident_id, "original_progress"),

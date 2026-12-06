@@ -337,6 +337,9 @@ class OriginalResumeTests(PrePRPublicationFixture):
         self.assertEqual(self.poll()["status"], "pending")
         self.assertEqual(self.saved(), queued)
         with database.connect(self.db) as conn:
+            ledger = store.get_checkpoint(conn, "repair_retry", self.incident_id, self.driver.task_id)
+            self.assertEqual(ledger["metadata"]["wakeup_id"], outcome["wakeup_id"])
+        with database.connect(self.db) as conn:
             wakeups = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
             self.assertEqual(len(wakeups), 1)
             self.assertEqual(wakeups[0]["metadata"]["requested_by"], wakeup.SELF_REPAIR_ACTOR)
@@ -366,30 +369,16 @@ class OriginalResumeTests(PrePRPublicationFixture):
         result = resumed.run()
         self.assertTrue(result["ok"], result)
         self.assertEqual(self.remote.events.count("open"), 1)
-        # A trusted supervision observation records the verified same-lineage receipt.
+        self.cycle([])
         now = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
-        receipt = {
-            "occurred_at": now,
-            "successor_task_id": child,
-            "attempt_id": child_attempt,
-            "result_id": result["result_id"],
-        }
-        with database.connect(self.db) as conn:
-            store.apply_observations(
-                conn,
-                [
-                    {
-                        "scope_type": "task",
-                        "scope_id": self.driver.task_id,
-                        "rule_id": "execution_failed",
-                        "lineage_key": self.incident["lineage_key"],
-                        "classification": "healthy",
-                        "reason_code": "same_request_delivery_verified",
-                        "positive_evidence": receipt,
-                    }
-                ],
-                now,
-            )
+        observed = checks.check(self.config, record=True, now=now)
+        receipt = next(
+            change["incident"]["resolution_evidence"]
+            for change in observed["changes"]
+            if change["transition"] == "resolved" and change["incident"]["incident_id"] == self.incident_id
+        )
+        self.assertEqual(receipt["successor_task_id"], child)
+        self.assertEqual(receipt["result_id"], result["result_id"])
         self.assertEqual(self.poll(now=now), {"status": "complete", "outcome": "verified"})
         self.assertEqual(self.poll(now=now), {"status": "complete"})
         with database.connect(self.db) as conn:
@@ -456,3 +445,15 @@ class OriginalResumeTests(PrePRPublicationFixture):
         self.deliver_repair(self.failure(tapd=True))
         self.assertEqual(self.poll()["status"], "queued", self.saved())
         self.assertEqual(self.saved()["lineage_key"], self.incident["lineage_key"])
+
+    def test_queued_original_cancels_on_closed_source(self):
+        self.deliver_repair(self.failure())
+        self.assertEqual(self.poll()["status"], "queued")
+        with database.connect(self.db) as conn:
+            conn.execute("UPDATE github_sources SET state='closed' WHERE source_type='issue'")
+        now = datetime.now(timezone.utc) + timedelta(minutes=2)
+        self.assertEqual(self.poll(now=now), {"status": "complete", "outcome": "stopped"})
+        self.assertEqual(self.saved()["reason_code"], "original_source_closed")
+        with database.connect(self.db) as conn:
+            [request] = [row for row in wakeup.list_wakeups(conn) if row["task_id"] == self.driver.task_id]
+            self.assertEqual(request["status"], "canceled")
