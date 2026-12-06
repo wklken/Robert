@@ -104,6 +104,29 @@ class SupervisorTests(unittest.TestCase):
         with supervisor.instance_lock(self.config) as third:
             self.assertTrue(third)
 
+    def test_decide_keeps_decision_loop_and_only_runs_diagnosis_with_self_repair_opt_in(self):
+        from robert_agent.runtime import supervisor
+
+        for opted_in in (None, False, True):
+            with self.subTest(opted_in=opted_in):
+                policy = {"repository": "example/robert"}
+                if opted_in is not None:
+                    policy["self_repair"] = opted_in
+                self.config["supervision"].update(
+                    mode="decide", diagnosis={"command": ["/usr/bin/false"]}, repair=policy
+                )
+                with (
+                    patch.object(supervisor.supervision_diagnose, "poll", return_value={"status": "idle"}) as diagnose,
+                    patch.object(supervisor.DecisionLoop, "poll", return_value={"status": "idle"}) as decide,
+                ):
+                    result = supervisor.run(self.config, once=True)
+                self.assertEqual(result["decision"], {"status": "idle"})
+                decide.assert_called_once_with(self.config)
+                if opted_in:
+                    diagnose.assert_called_once_with(self.config)
+                else:
+                    diagnose.assert_not_called()
+
     def test_configuration_rejects_unbounded_or_unknown_settings(self):
         from robert_agent.configuration.supervision import normalize
 

@@ -799,6 +799,7 @@ def find_for_attempt_facts(conn, task_id):
             table1.c["finished_at"],
             table1.c["worktree_path"],
             func.json_extract(table1.c["failure_json"], sql_constant("$.status")).label("attempt_failure"),
+            func.json_extract(table1.c["failure_json"], "$.controller_failure").label("controller_failure"),
             func.json_extract(table1.c["metadata_json"], sql_constant("$.worker_started_at")).label(
                 "worker_started_at"
             ),

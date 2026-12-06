@@ -10,6 +10,17 @@ import json
 from uuid import uuid4
 
 
+SELF_REPAIR_ACTOR = "system:supervision-self-repair"
+
+
+def self_repair_retrigger(metadata):
+    """Return automatic recovery provenance only for the reserved system actor."""
+    proof = metadata.get("supervision_repair_resume")
+    if metadata.get("requested_by") == SELF_REPAIR_ACTOR and isinstance(proof, dict):
+        return proof
+    return None
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
 

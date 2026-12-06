@@ -494,7 +494,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                         validated,
                         args.incident_id,
                         checkout=args.checkout,
-                        runtime=supervision_health.runtime_status(validated),
                     )
                 else:
                     result = supervision_repair.status(validated, args.incident_id)

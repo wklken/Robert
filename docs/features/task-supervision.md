@@ -492,6 +492,26 @@ checkout and runtime directory. The launcher must also deny writes to the source
 repository and its common Git directory. Failed verification leaves the proposal
 pending.
 
+To run this maintenance lane alongside model decisions, use supervision
+`mode: decide`, configure the separate advisory `diagnosis` command, and set
+`supervision.repair.self_repair: true`. The default is `false`. With this
+opt-in, a current failed task can enter diagnosis when its native review
+controller recorded an unexpected Python exception at an allowlisted Robert
+code location and the execution monitor confirmed the attempt stopped. The
+attempt must remain the current failure on its workstream. Timeouts, transport
+failure, review validation stops, and failures of maintenance descendants
+provide no such evidence. Older worker logs do not supply a crash receipt.
+
+The diagnostic command receives the bounded crash location, exception class,
+and task and attempt identity. A current `product_defect` diagnosis with
+`repair_task` can enter the same maintenance policy and launcher checks shown
+above. The controller captures the source version at startup. Incidents from
+the same crash location and source version share a maintenance item in the
+configured maintenance repository. Canceling that item stops work on that
+repair. The original task stays failed until its own progress can be verified.
+An explicit `robert supervisor repair-propose` command can also use a current
+advisory diagnosis saved under the legacy maintenance path.
+
 The probe also checks read access to the controller's GitHub CLI stores
 (`~/.config/gh`, `GH_CONFIG_DIR`, and `XDG_CONFIG_HOME/gh`), Git credential files
 (`~/.git-credentials` and default/XDG `git/credentials`), and `~/.ssh`. Overrides
@@ -571,6 +591,46 @@ The daemon compares installed package bytes against the sidecar once at startup,
 and records its process identity, exact daemon run start and subsequent ticks.
 A matching version string is insufficient. Missing provenance remains
 `unverified`. The same-host runtime record cannot attest a different host.
+
+To opt into applying a repair before its PR merges, configure
+`supervision.repair.deployment_command` in `auto` mode with an absolute argv.
+Place the bridge and any absolute file arguments under administrator-controlled
+directories. The host bridge has its own permission to install a repair. The
+restricted coding worker still uses only its launcher and publication contract.
+Configure a trusted build sidecar before enabling the bridge.
+
+The supervisor first verifies the exact audited revision and both published
+actions. It checks the live PR URL, repository, configured GitHub author, base
+branch and head revision. It then stores its request before starting the bridge
+with a private working directory and minimal environment. A merged PR can still
+need an automatic deployment when the live daemon does not contain its fix. The manual
+`repair-verify` command inspects deployment evidence without submitting requests.
+
+The bridge receives one JSON object on stdin with `schema_version: 1`,
+`deployment_id`, `repository`, `revision`, `base_branch` and `pr_url`. It returns
+one bounded JSON object with the same `deployment_id` and a `status` of `queued`,
+`running`, `applied`, `failed` or `rolled_back`. The host must retain its job and
+status across Robert reloads and return the existing state on repeat requests.
+A timeout or invalid response remains unknown. Rechecks use the same ID and
+request with bounded backoff. `failed` and `rolled_back` end bridge requests for
+that revision. `applied` allows Robert to verify deployment only when a daemon
+started after the first request is still running under its active lease and
+attests the exact repair source revision. `mainline_verified` remains a separate
+stage and depends on GitHub merge evidence.
+
+With `self_repair` and the deployment bridge enabled, verified deployment
+allows one native retry of each associated original attempt. Before it starts,
+Robert rechecks the original source and authorization, process exit, remote
+publication evidence, and the exact running build. Pre-publication review
+reuses its existing round and draft when that frozen request can be rebound.
+Closed, canceled, superseded, and unproven work are recorded with the reason
+automatic recovery did not proceed.
+
+Follow-up can close local recovery before the repair PR merges. Only verified
+delivery from the post-deployment original lineage counts as recovered. The
+original-workstream notice carries the repair result and positive delivery
+evidence or the reason it stopped. A failed or rolled-back installation records
+a separate notice and cannot authorize a retry.
 
 ## Verification and disabling recovery
 

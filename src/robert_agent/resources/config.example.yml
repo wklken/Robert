@@ -43,6 +43,8 @@ supervision:
   # mode: decide requires a dedicated no-tool decision command; see docs/features/task-supervision.md.
   decision: null
   recovery: null
+  # In decide mode, set repair.self_repair: true to diagnose proven internal failures.
+  # Auto repair may opt into local deployment with repair.deployment_command: [/absolute/trusted/bridge].
   repair: null
   build_manifest: null
   heartbeat_stale_seconds: 1200

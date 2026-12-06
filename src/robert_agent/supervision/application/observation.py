@@ -379,6 +379,7 @@ def _task_facts(conn, row, controller_wait, now, capacity, consumer_completed):
     attempt = _attempt_facts(conn, facts["task_id"])
     if attempt:
         facts.update(dict(attempt))
+        facts["controller_failure"] = _object(facts.get("controller_failure"))
         facts["dispatch"] = _object(facts["dispatch"])
         facts["process_recorded"] = type(facts["dispatch"].get("pid")) is int
         facts["audit_eligible_at"] = facts["audit_retry_at"] or facts["process_stopped_at"] or facts["finished_at"]

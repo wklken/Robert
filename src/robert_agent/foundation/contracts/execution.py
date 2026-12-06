@@ -85,5 +85,15 @@ class ModelCommandStatus(StrEnum):
     PROCESS_ATTENTION = "process_attention"
 
 
+CONTROLLER_FAILURE_STATUS = "failed_robert_controller"
+NATIVE_REVIEW_CONTROLLERS = frozenset(
+    {
+        "robert_agent.workflows.review.coordinator",
+        "robert_agent.workflows.pre_pr_review.coordinator",
+        "robert_agent.delivery.application.review_publication",
+    }
+)
+
+
 # Recovery metadata for a stopped attempt; the attempt itself remains FAILED.
 MODEL_DECISION_WAIT_STATUS = "waiting_for_model_decision"

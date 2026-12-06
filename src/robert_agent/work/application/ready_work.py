@@ -36,7 +36,7 @@ from robert_agent.persistence.stores import attempts as db_write_attempts
 from robert_agent.persistence.stores import tasks as db_write_tasks
 from robert_agent.persistence.stores import wakeups as db_write_wakeups
 from robert_agent.supervision import store as supervision_store
-from robert_agent.work import source_policy, backports
+from robert_agent.work import source_policy, backports, wakeup
 from robert_agent.work import queries as work_queries
 from robert_agent.work import streams as workstream
 from robert_agent.work.application import commands as work_items
@@ -633,7 +633,7 @@ def _record_retrigger_preparation_failure(conn, wakeup_id, task_id, workstream_i
         now,
         wakeup_id,
     )
-    if not failure["retryable"]:
+    if not failure["retryable"] and not wakeup.self_repair_retrigger(metadata):
         execution_notifications.insert(
             conn, "github_retrigger_failed", "recorded", now, {"task_id": task_id, **failure}
         )
@@ -669,11 +669,16 @@ def prepare_github_retrigger_tasks(
     for wakeup_id, parent_task_id, workstream_id, parent_route_id, wakeup_metadata in rows:
         if dispatch_budget["remaining"] <= 0:
             break
-        related_events = json.loads(wakeup_metadata).get(
-            "refreshed_context"
-        ) or work_queries.failed_parent_context_events(conn, parent_task_id)
+        metadata = values.json_object(wakeup_metadata)
+        automatic = wakeup.self_repair_retrigger(metadata)
+        related_events = metadata.get("refreshed_context") or work_queries.failed_parent_context_events(
+            conn, parent_task_id
+        )
         if not related_events:
+            if automatic:
+                db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
             continue
+        original_events = related_events
         task_event = related_events[0]
         candidate_review = pre_pr_review.session(conn, task_id=parent_task_id)
         candidate_context = preparation.pre_pr_retrigger_context(conn, candidate_review, related_events)
@@ -684,6 +689,13 @@ def prepare_github_retrigger_tasks(
             task_event, related_events = candidate_context
         else:
             candidate_context = None
+        if (
+            automatic
+            and automatic["preserve_review"]
+            and (not candidate_context or candidate_review["round_id"] != automatic["pre_pr_round_id"])
+        ):
+            db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
+            continue
         route_result = workflow_routing.effective_route(
             config_result,
             repo,
@@ -705,8 +717,18 @@ def prepare_github_retrigger_tasks(
             route_result = workflow_routing.effective_route(
                 config_result, repo, task_event, route_id="vote" if "source_type" in saved_review else "review-pr"
             )
+        conn.commit()  # Remote observation and workspace I/O must not hold the SQLite writer.
+        if automatic:
+            from robert_agent.workflows.maintenance.original_resume import observe_preparation, preparation_authority
+
+            authority, observed = observe_preparation(
+                conn, config_result, automatic, wakeup_id, run_now, original_events
+            )
+            if authority != "authorized":
+                if authority == "rejected":
+                    db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
+                continue
         try:
-            conn.commit()  # External Git I/O must not retain the SQLite writer lock.
             worktree_result = (
                 preparation.prepare_pre_pr_retrigger_worktree(repo, candidate_review, task_event, route_result, dry_run)
                 if candidate_context
@@ -717,6 +739,14 @@ def prepare_github_retrigger_tasks(
         except (OSError, subprocess.SubprocessError) as exc:
             _record_retrigger_preparation_failure(conn, wakeup_id, parent_task_id, workstream_id, exc, run_now)
             continue
+        if automatic:
+            if not conn.in_transaction:
+                db_transactions.begin(conn, immediate=True)
+            authority = preparation_authority(conn, config_result, automatic, wakeup_id, run_now, observed)
+            if authority != "authorized":
+                if authority == "rejected":
+                    db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
+                continue
         stream = {
             "workstream_id": workstream_id,
             "source_relationship": workstream.source_relationship(task_event),
@@ -738,13 +768,14 @@ def prepare_github_retrigger_tasks(
         )
         if task_info is None:
             db_write_wakeups.update_for_prepare_github_retrigger_tasks_2(conn, run_now, wakeup_id)
-            execution_notifications.insert(
-                conn,
-                "github_retrigger_blocked",
-                "recorded",
-                run_now,
-                {"task_id": parent_task_id, "reason": "workflow ownership or source no longer allows retrigger"},
-            )
+            if not automatic:
+                execution_notifications.insert(
+                    conn,
+                    "github_retrigger_blocked",
+                    "recorded",
+                    run_now,
+                    {"task_id": parent_task_id, "reason": "workflow ownership or source no longer allows retrigger"},
+                )
             continue
         db_write_wakeups.update_for_prepare_github_retrigger_tasks(conn, run_id, run_now, wakeup_id)
         dispatcher.queue_dispatch(

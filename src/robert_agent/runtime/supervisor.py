@@ -61,7 +61,9 @@ def run(config, *, once=False, stop=None):
             while not stop.is_set():
                 result = supervision_checks.check(config, record=True)
                 if result["ok"]:
-                    if settings["mode"] != SupervisionMode.DECIDE.value:
+                    if settings["mode"] != SupervisionMode.DECIDE.value or supervision_config.self_repair_enabled(
+                        settings
+                    ):
                         result["diagnosis"] = supervision_diagnose.poll(config)
                     result["decision"] = decision_loop.poll(config)
                 if delivery is not None and delivery.poll() is not None:
@@ -151,9 +153,10 @@ def _repair_once(config_path):
     signal.signal(signal.SIGINT, stopped)
     config = validate_config.validate_config(config_path, skip_external=True)
     if config.get("ok"):
-        if (config.get("supervision") or {}).get("mode") != SupervisionMode.DECIDE.value:
+        settings = config.get("supervision") or {}
+        if settings.get("mode") != SupervisionMode.DECIDE.value or supervision_config.self_repair_enabled(settings):
             supervision_repair.poll(config)
-        supervision_repair_followup.poll(config, runtime=supervision_health.runtime_status(config))
+        supervision_repair_followup.poll(config)
 
 
 def main(argv=None):
