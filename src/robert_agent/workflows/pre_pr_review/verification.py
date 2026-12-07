@@ -3,6 +3,23 @@
 import shlex
 
 from robert_agent.foundation.contracts.delivery import VerificationStatus
+from robert_agent.foundation.contracts.execution import RoundStatus
+
+
+_REQUIRED_CHECKS_FAILED = "final verification requires every required check to pass"
+
+
+def unpublished_candidate_checks_rejected(session):
+    """Recognize an unresolved required check before any draft or review was reserved."""
+    return bool(
+        session
+        and session["status"] == RoundStatus.ATTENTION.value
+        and (session["error"] or "").startswith(f"validate_candidate: {_REQUIRED_CHECKS_FAILED}")
+        and session["manifest"].get("candidate")
+        and not session["request"].get("review_publication")
+        and not session["report_path"]
+        and not session["final_result_id"]
+    )
 
 
 def candidate_required_commands(checks, *, base, head):
@@ -51,7 +68,7 @@ def final_verification_checks(checks, *, report=None):
         raise ValueError("final verification requires at least one required check")
     failed = [index for index, check in required.items() if check.get("status") != VerificationStatus.PASSED.value]
     if failed:
-        message = "final verification requires every required check to pass"
+        message = _REQUIRED_CHECKS_FAILED
         if report:
             entries = ", ".join(map(str, failed[:10]))
             if len(failed) > 10:

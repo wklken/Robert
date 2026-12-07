@@ -57,7 +57,7 @@ GUIDANCE = {
         ("backport", "Work", ("backport",)),
         ("worker", "Boundaries", ("worker-boundaries",)),
         ("worker", "Work", ("collaboration", "resume", "skill-discovery", "skills", "memory", "knowledge")),
-        ("worker", "Verification", ("unit-tests", "verification")),
+        ("worker", "Verification", ("unit-tests", "verification", "refresh-candidate-handoff")),
         ("worker", "Delivery", ("memory-delta", "memory-used", "remediation-evidence", "receipt-summary")),
         (
             "feedback",
