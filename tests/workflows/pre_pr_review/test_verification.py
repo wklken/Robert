@@ -308,6 +308,19 @@ class CandidateVerificationPolicyTests(unittest.TestCase):
         )
         self.assertEqual(checks, before)
 
+    def test_refreshed_gate_names_failed_entries_without_disclosing_commands(self):
+        failed = check(status="failed") | {"command": ["tool", "--secret", "test-sensitive-argument"]}
+        checks = [check(), failed, check(required=False, status="failed"), check(status="skipped")]
+        with self.assertRaisesRegex(ValueError, r"required entries 2, 4 .*candidate-verification[.]json") as caught:
+            final_verification_checks(checks, report="candidate-verification.json")
+        self.assertNotIn("test-sensitive-argument", str(caught.exception))
+
+    def test_refreshed_gate_keeps_existing_required_policy(self):
+        checks = [check(required=False, status="failed"), check()]
+        self.assertIs(final_verification_checks(checks, report="candidate-verification.json"), checks)
+        with self.assertRaisesRegex(ValueError, "at least one required check"):
+            final_verification_checks(checks[:1], report="candidate-verification.json")
+
 
 class FinalVerificationPolicyTests(unittest.TestCase):
     def test_policy_returns_the_original_list_with_opaque_optional_entries(self):

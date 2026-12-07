@@ -19,6 +19,9 @@ from robert_agent.resource_files import resource
 _SECTIONS = ("Stage", "Task", "Boundaries", "Context", "Work", "Verification", "Delivery", "Ending")
 _CONTRACT_VERSION = "robert.prompt.v1"
 _STAGE_VERSIONS = {
+    "review.validate_candidate": {
+        1: "review-validate-candidate-v1.md",
+    },
     "review.evaluate": {
         1: "review-evaluate-model-preparation-v1.md",
         2: "review-evaluate-controller-inventory-v2.md",

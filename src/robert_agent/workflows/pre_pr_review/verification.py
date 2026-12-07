@@ -33,7 +33,7 @@ def candidate_required_commands(checks, *, base, head):
     return commands, pinned_diff
 
 
-def final_verification_checks(checks):
+def final_verification_checks(checks, *, report=None):
     """Return all evidence unchanged after checking the final required gates.
 
     The original submission contract must still validate every entry, including
@@ -42,9 +42,20 @@ def final_verification_checks(checks):
     """
     if not isinstance(checks, list):
         raise ValueError("final verification requires a list of checks")
-    required = [check for check in checks if isinstance(check, dict) and check.get("required") is True]
+    required = {
+        index: check
+        for index, check in enumerate(checks, 1)
+        if isinstance(check, dict) and check.get("required") is True
+    }
     if not required:
         raise ValueError("final verification requires at least one required check")
-    if any(check.get("status") != VerificationStatus.PASSED.value for check in required):
-        raise ValueError("final verification requires every required check to pass")
+    failed = [index for index, check in required.items() if check.get("status") != VerificationStatus.PASSED.value]
+    if failed:
+        message = "final verification requires every required check to pass"
+        if report:
+            entries = ", ".join(map(str, failed[:10]))
+            if len(failed) > 10:
+                entries += f" and {len(failed) - 10} more"
+            message += f". See required entries {entries} in {report}"
+        raise ValueError(message)
     return checks
