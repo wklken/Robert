@@ -129,7 +129,7 @@ def _make_source_read_only(tree):
 
 
 def _check_worktree_path(manifest, run_id):
-    if not re.fullmatch(r"review-run-[0-9a-f]{32}", run_id):
+    if not re.fullmatch(r"(?:review|pre-pr)-run-[0-9a-f]{32}", run_id):
         raise ValueError("invalid review run ID")
     root = Path(manifest["artifact_root"])
     return review_files.safe_path(root / "review-checkouts" / run_id, root, subdirectory="review-checkouts")
@@ -240,6 +240,7 @@ def prepare_candidate_snapshot(
         [event],
         original_request=original_request,
         review_report_mode=review_report_mode,
+        isolated_checks=True,
     )
 
 

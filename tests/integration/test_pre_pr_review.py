@@ -20,6 +20,39 @@ from tests.support.pre_pr_review import PrePRReviewFixture
 
 
 class PrePublicationReviewTests(PrePRReviewFixture):
+    def test_review_checks_keep_generated_files_out_of_the_candidate_snapshot(self):
+        driver = self.start(["codex", "claude"], legacy=False, legacy_report=False)
+        launch = driver.launcher
+        checkouts = []
+
+        def run_checks(**kwargs):
+            if "ROBERT_PRE_PR_CANDIDATE_DIR" in kwargs["trusted_environment"]:
+                tree = Path(kwargs["worktree_path"])
+                (tree / ".gitignore").write_text(".venv/\nedition-*.py\ntests.sqlite3\n")
+                git(tree, "add", ".gitignore")
+            if Path(kwargs["prompt_path"]).name == "reviewer-prompt.md":
+                checkout = Path(
+                    kwargs["trusted_environment"].get("ROBERT_REVIEW_TEST_WORKTREE", kwargs["worktree_path"])
+                )
+                self.assertEqual(git(checkout, "rev-parse", "HEAD"), driver.manifest["head_sha"])
+                checkouts.append(checkout)
+                (checkout / ".venv").mkdir(exist_ok=True)
+                (checkout / ".venv" / "pyvenv.cfg").write_text("test runtime\n")
+                (checkout / f"edition-{kwargs['worker_agent_config']['name']}.py").symlink_to("source.py")
+                (checkout / "tests.sqlite3").touch()
+            return launch(**kwargs)
+
+        driver.launcher = run_checks
+        result = driver.run()
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(checkouts), 2)
+        self.assertEqual(len(set(checkouts)), 2)
+        self.assertTrue(all(not path.exists() for path in checkouts))
+        manifest = driver.manifest
+        self.assertIn("ROBERT_REVIEW_TEST_WORKTREE", Path(manifest["prompt_path"]).read_text())
+        self.assertTrue(review_workspace.verify_snapshot(manifest, require_current_prompt=True))
+
     def test_report_cookie_example_can_pass_original_submission_audit(self):
         from robert_agent.workflows.pre_pr_review import coordinator as module
 

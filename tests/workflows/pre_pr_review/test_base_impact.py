@@ -147,7 +147,9 @@ class BaseImpactTests(ReviewWorkspaceFixture):
 
     def test_source_hash_is_verified_before_upstream_observation_or_merge(self):
         self.advance("runtime.yml", "enabled: true\n")
-        (Path(self.driver.manifest["worktree_path"]) / "source.py").write_text("value = 99\n")
+        source = Path(self.driver.manifest["worktree_path"]) / "source.py"
+        source.chmod(source.stat().st_mode | 0o200)
+        source.write_text("value = 99\n")
         self.driver.observe_base = Mock(side_effect=AssertionError("observed before original source verified"))
         with self.assertRaisesRegex(ValueError, "dirty|hash changed"):
             self.driver.prepare()

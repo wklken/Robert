@@ -65,6 +65,7 @@ class ReviewSnapshotRecoveryTests(ReviewWorkspaceFixture):
             with self.assertRaises(OSError):
                 workspace.prepare_candidate_snapshot(*args)
         tree = next(worktrees.glob("review/candidate/partial/*"))
+        tree.chmod(tree.stat().st_mode | 0o200)
         (tree / ".git").unlink()
         self.assertEqual(self.git(tree, "rev-parse", "--show-toplevel"), str(self.repo))
         with self.assertRaisesRegex(ValueError, "partial review worktree"):
