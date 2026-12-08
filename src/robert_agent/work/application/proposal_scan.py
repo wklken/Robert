@@ -17,7 +17,7 @@ from robert_agent.persistence.stores import proposals as store
 from robert_agent.persistence.stores import model_usage
 from robert_agent.security.text import safe_text
 from robert_agent.work import proposal_feedback, proposals
-from robert_agent.work.application import proposal_sources, web_setup
+from robert_agent.work.application import proactive_scan, proposal_sources, web_setup
 
 
 TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -46,6 +46,8 @@ def _eligible(previous, fingerprint=None):
 
 
 def _source_occupied(conn, source, previous, *, scheduled=False):
+    if queries.scan_result(conn, "reflection-bound:" + source["identity"]):
+        return True
     if previous and previous.get("investigation_task_id"):
         return queries.formal_work_exists(conn, previous["source_key"])
     if previous and previous["status"] == "blocked":
@@ -61,7 +63,7 @@ def _source_occupied(conn, source, previous, *, scheduled=False):
 def _blocked_candidates(db_path, config, repos, clients, stats):
     setting = config["proposer"]
     with closing(database.connect(db_path)) as conn:
-        rows = queries.current(conn, status="blocked", limit=BATCH_LIMIT)
+        rows = queries.current(conn, status="blocked", limit=BATCH_LIMIT, include_reflections=False)
     for row in rows:
         source = values.json_object(row["source_json"])
         repo = repos.get(source["repository"])
@@ -258,13 +260,16 @@ def _daily_revision(conn, source, now, *, previous=None, report=None, fingerprin
         store.create(
             conn, {**row, "proposal_id": proposal_id, "source_identity": source["identity"], "created_at": now}
         )
+    report = proactive_scan.with_priority(
+        conn, proposal_id, report or {"feasibility": "unassessed", "recommendation": "low"}, now
+    )
     store.record_revision(
         conn,
         {
             "proposal_id": proposal_id,
             "revision": revision,
             "source_json": proposals.encoded(source),
-            "report_json": proposals.encoded(report or {"feasibility": "unassessed", "recommendation": "low"}),
+            "report_json": proposals.encoded(report),
             "created_at": now,
         },
     )

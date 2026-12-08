@@ -80,7 +80,7 @@ def enqueue(config, day, now, *, running=False):
         if queries.scan_result(conn, slot):
             return False
         allowed = allowed_repo_ids(conn, config)
-        rows = queries.current(conn, status="pending", repo_ids=allowed, limit=5, ranked=True)
+        rows = queries.current(conn, status="pending", repo_ids=allowed, limit=5, ranked=True, include_restricted=False)
         analysis_row = queries.scan_result(conn, analysis_slot(day))
         analysis = json.loads(analysis_row["result_json"] or "{}") if analysis_row else {}
         metadata = {

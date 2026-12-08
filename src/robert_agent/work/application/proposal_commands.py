@@ -93,6 +93,9 @@ def decide(
         if state == "blocked" and action in {"approve", "investigate"}:
             raise WorkItemConflictError("proposal needs refreshed evidence before approval")
         source = values.json_object(row["source_json"])
+        reflection = source.get("provider") == "reflection"
+        if reflection and action in {"investigate", "assign"}:
+            raise WorkItemValidationError("reflection proposals support triage decisions only")
         if action == "assign" and source.get("routing_conflict"):
             raise WorkItemConflictError("resolve conflicting TAPD repository labels before choosing a repository")
         report = values.json_object(row["report_json"])
@@ -145,7 +148,7 @@ def decide(
             repo_id=repo_id,
             defer_until=defer_until,
         )
-        if action in {"approve", "investigate"}:
+        if not reflection and action in {"approve", "investigate"}:
             wakeup.request_wakeup(
                 conn,
                 repo_id=repo_id,

@@ -158,7 +158,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     cron_parser = subparsers.add_parser("cron", help="Run scheduled proposal analysis and daily recommendations.")
     _add_config_argument(cron_parser)
-    cron_parser.add_argument("--once", action="store_true", help="Run due work once and wait for its analysis child.")
+    cron_parser.add_argument("--once", action="store_true", help="Run due scheduled work once and wait for it.")
+    cron_parser.add_argument(
+        "--reflection",
+        choices=("recent_reflection", "architecture_review"),
+        help="Run one configured repository reflection now.",
+    )
+    cron_parser.add_argument("--repo", help="Registered repository for --reflection.")
+    cron_parser.add_argument("--dry-run", action="store_true", help="Analyze without saving or filing findings.")
 
     daemon_parser = subparsers.add_parser("daemon", help="Run the daemon.")
     daemon_run_parser = daemon_parser.add_subparsers(
@@ -664,7 +671,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run" and args.run_command == "once":
             return run_once.main(_run_once_argv(args))
         if args.command == "cron":
-            return cron.main(["--config", str(args.config), *(["--once"] if args.once else [])])
+            argv = ["--config", str(args.config)]
+            if args.once:
+                argv.append("--once")
+            if args.reflection:
+                argv.extend(("--reflection", args.reflection))
+            if args.repo:
+                argv.extend(("--repo", args.repo))
+            if args.dry_run:
+                argv.append("--dry-run")
+            return cron.main(argv)
         if args.command == "daemon" and args.daemon_command == "run":
             return daemon.main(_daemon_argv(args))
         if args.command == "status":
