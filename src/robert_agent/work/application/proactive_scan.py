@@ -268,21 +268,23 @@ def _batches(repo, job, head, cursor, job_settings, settings):
     if job == "architecture_review":
         index = cursor.get("module_index", 0)
         modules = job_settings["modules"]
-        module = modules[index % len(modules)]
-        offset = (index // len(modules)) * 7
-        evidence = git.reflection_excerpts(repo, head, scope=module, offset=offset)
-        if not any(not item["manifest"] for item in evidence):
-            raise ValueError("architecture module has no reviewable source")
-        yield (
-            evidence,
-            {
-                "module": module,
-                "repository_modules": modules,
-                "commit": head,
-            },
-            {"module_index": index + 1},
-        )
-        return
+        for current in range(index, index + len(modules)):
+            module = modules[current % len(modules)]
+            offset = (current // len(modules)) * 7
+            evidence = git.reflection_excerpts(repo, head, scope=module, offset=offset)
+            if not any(not item["manifest"] for item in evidence):
+                continue
+            yield (
+                evidence,
+                {
+                    "module": module,
+                    "repository_modules": modules,
+                    "commit": head,
+                },
+                {"module_index": current + 1},
+            )
+            return
+        raise ValueError("architecture review modules have no reviewable source")
     for commit, title in git.recent_changes(repo, head, cursor.get("commit"), job_settings["commit_limit"]):
         prs = github.pull_requests(repo["full_name"], commit, repo["default_base_branch"])
         paths = git.changed_paths(repo, commit)
