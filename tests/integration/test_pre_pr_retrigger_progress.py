@@ -20,7 +20,9 @@ from tests.support.review_coordinator import ReviewCoordinatorFixture
 
 
 class PrePRRetriggerProgressTests(ReviewCoordinatorFixture):
-    def start_checkpoint(self, *, legacy_snapshot=False, completed_repair=False, deployment=False):
+    def start_checkpoint(
+        self, *, legacy_snapshot=False, completed_repair=False, deployment=False, candidate_rejected=False
+    ):
         config = yaml.safe_load(self.config_path.read_text())
         review = {"workers": ["claude"]}
         if deployment:
@@ -115,10 +117,20 @@ class PrePRRetriggerProgressTests(ReviewCoordinatorFixture):
             if legacy_snapshot
             else nullcontext()
         )
-        interrupted = "finalize" if completed_repair else "address"
-        with legacy, patch.object(self.driver, interrupted, side_effect=StageStopped("interrupted at checkpoint")):
-            with self.assertRaisesRegex(StageStopped, "interrupted at checkpoint"):
-                self.driver.run()
+        if candidate_rejected:
+
+            def reject_before_publication():
+                self.driver.stage = "validate_candidate"
+                raise ValueError("final verification requires every required check to pass")
+
+            with patch.object(self.driver, "review", side_effect=reject_before_publication):
+                with self.assertRaisesRegex(ValueError, "every required check"):
+                    self.driver.run()
+        else:
+            interrupted = "finalize" if completed_repair else "address"
+            with legacy, patch.object(self.driver, interrupted, side_effect=StageStopped("interrupted at checkpoint")):
+                with self.assertRaisesRegex(StageStopped, "interrupted at checkpoint"):
+                    self.driver.run()
         with fixture_database.connect(self.db) as conn:
             self.checkpoint = store.session(conn, task_id=task)
             self.assertTrue(self.checkpoint["manifest"]["candidate"])
@@ -136,7 +148,8 @@ class PrePRRetriggerProgressTests(ReviewCoordinatorFixture):
             }
             self.original_runs = store.runs(conn, self.driver.round_id)
             self.assertEqual(
-                [run["status"] for run in self.original_runs], ["succeeded"] * (3 if completed_repair else 2)
+                [run["status"] for run in self.original_runs],
+                ["succeeded"] * (1 if candidate_rejected else 3 if completed_repair else 2),
             )
             metadata = json.loads(
                 conn.execute("SELECT metadata_json FROM attempts WHERE attempt_id=?", (attempt,)).fetchone()[0]
@@ -249,6 +262,51 @@ class PrePRRetriggerProgressTests(ReviewCoordinatorFixture):
         self.assertTrue(restarted.run()["ok"])
         self.assertEqual(self.stage_calls, ["implement", "review", "address"])
         self.assert_original_artifacts()
+
+    def test_retrigger_after_rejected_candidate_gates_rebuilds_handoff_from_same_worktree(self):
+        self.start_checkpoint(candidate_rejected=True)
+        old_head = git(self.driver.assigned_path, "rev-parse", "HEAD")
+        old_handoff = Path(self.checkpoint["manifest"]["candidate"]["candidate_path"])
+        original_handoff = old_handoff.read_bytes()
+        task, attempt = self.retrigger()
+        with fixture_database.connect(self.db) as conn:
+            retry = store.session(conn, task_id=task)
+            self.assertNotEqual(retry["round_id"], self.checkpoint["round_id"])
+            self.assertFalse(retry["manifest"])
+            self.assertEqual(store.session(conn, task_id=self.driver.task_id), self.checkpoint)
+            self.assertEqual(store.runs(conn, self.checkpoint["round_id"]), self.original_runs)
+        self.assertIn("Prepare a fresh verification handoff", Path(retry["request"]["prompt_path"]).read_text())
+
+        def verify_existing_change(**kwargs):
+            self.assertIn("ROBERT_PRE_PR_CANDIDATE_DIR", kwargs["trusted_environment"])
+            self.assertEqual(kwargs["worktree_path"], self.driver.assigned_path)
+            self.assertEqual(git(kwargs["worktree_path"], "rev-parse", "HEAD"), old_head)
+            fresh = json.loads(original_handoff)
+            fresh["verification"] = [{**fresh["verification"][0], "purpose": "Fresh check of the existing candidate"}]
+            (Path(kwargs["log_dir"]) / "candidate.json").write_text(json.dumps(fresh))
+            return {"ok": True, "process_exited": True, "returncode": 0, "pid": 1073741824}
+
+        restarted = Coordinator(self.db, task, attempt, launcher=verify_existing_change, poll_seconds=0.01)
+        restarted.prepare()
+        self.assertEqual(restarted.manifest["head_sha"], old_head)
+        self.assertEqual(
+            restarted.candidate_submission()["verification"][0]["purpose"], "Fresh check of the existing candidate"
+        )
+        self.assertEqual(old_handoff.read_bytes(), original_handoff)
+        self.assert_original_artifacts()
+
+    def test_retrigger_preserves_candidate_with_existing_publication_state(self):
+        self.start_checkpoint(candidate_rejected=True)
+        with fixture_database.connect(self.db) as conn:
+            entry = store.session(conn, task_id=self.driver.task_id)
+            entry["request"]["review_publication"] = {"pr": {"number": 42}}
+            store.update(conn, entry["round_id"], request_json=json.dumps(entry["request"]))
+        task, _ = self.retrigger()
+        with fixture_database.connect(self.db) as conn:
+            retry = store.session(conn, task_id=task)
+            self.assertEqual(retry["round_id"], self.checkpoint["round_id"])
+            self.assertEqual(retry["request"]["review_publication"]["pr"]["number"], 42)
+            self.assertEqual(store.runs(conn, retry["round_id"]), self.original_runs)
 
     def test_retrigger_after_deployment_opt_out_keeps_original_review(self):
         self.start_checkpoint(deployment=True)

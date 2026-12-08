@@ -485,6 +485,8 @@ def worker_prompt_input(
         command += ("--output-type", expected_output)
     if expected_output in {OutputType.NEW_PR, OutputType.UPDATE_EXISTING_PR}:
         guidance += ["collaboration", "unit-tests"]
+    if expected_output == OutputType.NEW_PR and context.get("refresh_candidate_handoff"):
+        guidance.append("refresh-candidate-handoff")
     if policy.get("mode") != "none":
         guidance.append("verification")
     if expected_output != OutputType.CLASSIFICATION_RESULT:
