@@ -256,6 +256,47 @@ def _proposal_schedule(setting, config):
                 raise ValueError("proposer TAPD requires distinct to-do and started states for story and bug")
 
 
+def _validate_reflection(setting, config, known, known_tapd):
+    reflection = setting.get("reflection", {})
+    if len(reflection) > 20:
+        raise ValueError("proposer.reflection supports up to twenty repositories")
+    if reflection and not setting.get("schedule", {}).get("enabled"):
+        raise ValueError("proposer.reflection requires the proposal scheduler")
+    for repository, review in reflection.items():
+        modes = [review[name] for name in ("recent_reflection", "architecture_review") if name in review]
+        if repository not in known or not modes:
+            raise ValueError("reflection requires a registered repository and at least one review job")
+        if any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", mode["time"]) for mode in modes):
+            raise ValueError("reflection schedule times must be HH:MM in Asia/Shanghai")
+        for module in review.get("architecture_review", {}).get("modules", []):
+            if any(part in {"", ".", ".."} for part in module.split("/")):
+                raise ValueError("architecture modules must be repository-relative directories")
+        for feed in review.get("news_feeds", []):
+            parsed = urlsplit(feed)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.port not in (None, 443)
+                or parsed.fragment
+                or any(ord(char) <= 32 for char in feed)
+            ):
+                raise ValueError("reflection news feeds require a credential-free HTTPS URL")
+        project = review.get("security_tapd_project")
+        if project and (
+            not config["tapd"]["enabled"]
+            or project not in known_tapd
+            or project in setting["tapd_projects"]
+            or not any(
+                f"{target['host']}/{target['workspace_id']}" == project
+                and any(rule["repository"] == repository for rule in target["label_rules"])
+                for target in config["tapd"]["projects"]
+            )
+        ):
+            raise ValueError("reflection requires a dedicated TAPD project outside the ordinary Proposer intake")
+
+
 def _proposer(setting, config):
     known = {repo["full_name"] for repo in config["repos"]}
     if setting["github_all_registered"]:
@@ -264,10 +305,15 @@ def _proposer(setting, config):
     _proposal_schedule(setting, config)
     tapd = set(setting["tapd_projects"])
     known_tapd = {f"{project['host']}/{project['workspace_id']}" for project in config["tapd"]["projects"]}
+    _validate_reflection(setting, config, known, known_tapd)
     if github - known or tapd - known_tapd:
         raise ValueError("proposer sources must reference configured GitHub repositories and TAPD projects")
     if setting["enabled"]:
-        if not (github or tapd) or not setting.get("gateway_metadata") or not setting.get("model"):
+        if (
+            not (github or tapd or setting.get("reflection"))
+            or not setting.get("gateway_metadata")
+            or not setting.get("model")
+        ):
             raise ValueError("proposer requires configured sources, gateway_metadata and model")
         if tapd and not config["tapd"]["enabled"]:
             raise ValueError("proposer.tapd_projects requires TAPD integration")

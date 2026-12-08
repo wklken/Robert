@@ -70,3 +70,53 @@ def routing(source):
             ),
         )
     )
+
+
+def reflection(repository, scope):
+    return render_prompt(
+        PromptInput(
+            "proposer.reflect",
+            {"repository": repository, "scope": scope},
+            OutputContract(
+                "stdout-json",
+                "proposal_findings",
+                "stdout",
+                "Robert reflection evidence validator",
+                example={
+                    "findings": [
+                        {
+                            "kind": "regression",
+                            "risk": "ordinary",
+                            "priority": "medium",
+                            "title": "<short title>",
+                            "summary": "<observed behavior and impact>",
+                            "scope": "<first bounded change>",
+                            "verification": "<acceptance condition>",
+                            "evidence": [{"id": "code-1", "line": 1}],
+                            "ticket": None,
+                        }
+                    ]
+                },
+            ),
+            authority={"tools": []},
+            context_items=(ContextItem("evidence", "Pinned inputs", "Robert", locator="$"),),
+        )
+    )
+
+
+def disclosure(repository):
+    return render_prompt(
+        PromptInput(
+            "proposer.disclosure",
+            {"repository": repository},
+            OutputContract(
+                "stdout-json",
+                "proposal_disclosure",
+                "stdout",
+                "Robert public Issue validator",
+                example={"decision": "withhold", "title": "", "body": ""},
+            ),
+            authority={"tools": []},
+            context_items=(ContextItem("candidate", "Candidate under review", "Robert", locator="$"),),
+        )
+    )

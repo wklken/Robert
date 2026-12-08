@@ -919,6 +919,43 @@
             "web_url": {"type": "string", "minLength": 1}
           }
         },
+        "reflection": {
+          "type": "object", "default": {}, "maxProperties": 20,
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "recent_reflection": {
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                  "time": {"type": "string", "default": "07:00"},
+                  "interval_days": {"type": "integer", "minimum": 1, "maximum": 30, "default": 1},
+                  "commit_limit": {"type": "integer", "minimum": 1, "maximum": 12, "default": 6}
+                }
+              },
+              "architecture_review": {
+                "type": "object", "additionalProperties": false, "required": ["modules"],
+                "properties": {
+                  "time": {"type": "string", "default": "06:00"},
+                  "interval_days": {"type": "integer", "minimum": 1, "maximum": 90, "default": 7},
+                  "modules": {
+                    "type": "array", "minItems": 1, "maxItems": 40, "uniqueItems": true,
+                    "items": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._/-]*$"}
+                  }
+                }
+              },
+              "release_repositories": {
+                "type": "array", "maxItems": 6, "uniqueItems": true, "default": [],
+                "items": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}
+              },
+              "news_feeds": {
+                "type": "array", "maxItems": 6, "uniqueItems": true, "default": [],
+                "items": {"type": "string", "minLength": 10, "maxLength": 512}
+              },
+              "auto_github": {"type": "boolean", "default": false},
+              "security_tapd_project": {"type": "string", "minLength": 1}
+            }
+          }
+        },
         "gateway_metadata": {"type": "string", "minLength": 1},
         "model": {"type": "string", "minLength": 1}
       },
