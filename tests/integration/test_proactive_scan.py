@@ -109,6 +109,16 @@ class ProactiveScanTests(unittest.TestCase):
             self.assertEqual(proposal_requests.pending(conn, self.config), [])
         self.assertEqual(proposals.read(self.config["db_path"])[0]["status"], "approved")
 
+    def test_architecture_review_skips_a_module_missing_from_the_pinned_commit(self):
+        self.settings["architecture_review"]["modules"] = ["removed-module", "router"]
+
+        result = self.run_review("architecture_review", self.finding("architecture"))
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["reviewed"], 1)
+        [proposal] = proposals.read(self.config["db_path"])
+        self.assertEqual(proposal["report"]["evidence"][0]["path"], "router/rules.py")
+
     def test_recent_scan_files_and_binds_one_issue_across_replay(self):
         model = self.finding("regression")
         with patch("robert_agent.work.application.proactive_publication.issues") as issues:
