@@ -1417,10 +1417,12 @@ class Coordinator(ReviewStages):
             for run in history
         ):
             prompt_name = f"verify-candidate-retry-{snapshot_id}.md"
+        prompt_input = candidate_verification_input(manifest, manifest["candidate"], required)
         prompt = self.prompt(
             prompt_name,
-            render_prompt(candidate_verification_input(manifest, manifest["candidate"], required)).text,
+            render_prompt(prompt_input).text,
             stage=self.stage,
+            render_previous=lambda: (render_prompt(prompt_input, stage_version=1).text,),
         )
 
         def validate(output, _model):
@@ -1432,7 +1434,7 @@ class Coordinator(ReviewStages):
                 or clean_head(self.assigned_path, self.branch) != head
             ):
                 raise StageStopped("candidate verification is outside the pinned revision")
-            checks = final_verification_checks(value["verification"])
+            checks = final_verification_checks(value["verification"], report=path.name)
             self.validate_submission({**draft, "verification": checks})
             required_commands = [item["command"] for item in checks if item.get("required")]
             if any(command not in required_commands for command in required):

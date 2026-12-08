@@ -54,6 +54,7 @@ from robert_agent.work import queries as work_queries
 from robert_agent.work import source_policy, wakeup
 from robert_agent.work import streams as workstream
 from robert_agent.workflows import pr_remediation as remediation
+from robert_agent.workflows.pre_pr_review.verification import unpublished_candidate_checks_rejected
 from robert_agent.workflows import routes as route
 from robert_agent.workflows import routing as workflow_routing
 from robert_agent.persistence.rounds import review as review_store
@@ -406,7 +407,18 @@ def prepare_pre_pr_retrigger_worktree(repo, previous_review, event, route_result
 
 
 def bind_pre_pr_review(
-    conn, repo, event, related_events, plan, task_id, attempt_id, prompt_path, worktree_result, *, previous_review=None
+    conn,
+    repo,
+    event,
+    related_events,
+    plan,
+    task_id,
+    attempt_id,
+    prompt_path,
+    worktree_result,
+    *,
+    previous_review=None,
+    refresh_candidate_handoff=False,
 ):
     review_plan = plan
     deployment_validation_disabled = False
@@ -444,6 +456,7 @@ def bind_pre_pr_review(
             raise ValueError("operator reply cannot change the original review scope")
         if (
             previous_review
+            and not refresh_candidate_handoff
             and not (worktree_result and not worktree_result.get("ok", True))
             and (not previous_review["final_result_id"] or reply_continuation)
             and (previous_review["manifest"].get("candidate") or previous.get("implementation_question"))
@@ -589,6 +602,16 @@ def create_task_attempt_and_prompt(
     elif parent_task_id and new_request_event is None:
         saved = db_records.first(db_read_tasks.find_metadata_json_by_task_id(conn, parent_task_id))
         refreshed_context = json.loads(saved[0]).get("refreshed_context") if saved else None
+    previous_review = pre_pr_review.session(conn, task_id=parent_task_id) if retrigger_wakeup_id else None
+    refresh_candidate_handoff = (
+        not blocked
+        and not automated_retrigger
+        and route_result["expected_output"] == OutputType.NEW_PR
+        and worktree_result
+        and worktree_result.get("mode") == "reuse_existing_worktree"
+        and unpublished_candidate_checks_rejected(previous_review)
+        and worktree_result["branch_name"] == previous_review["request"]["branch"]
+    )
     workstream_id = stream["workstream_id"]
     source_id = values.github_source_id(event["source_key"])
     task_id = existing_task_id or values.new_id("task")
@@ -621,6 +644,8 @@ def create_task_attempt_and_prompt(
     github_context = attempt_context.write_github_context_artifacts(prompt_dir, attempt_id, related_events)
     runtime_context = attempt_context.runtime_context(db_path, repo, worktree_result)
     runtime_context["github_context"] = github_context
+    if refresh_candidate_handoff:
+        runtime_context["refresh_candidate_handoff"] = True
     continuation = (worktree_result or {}).get("continuation")
     if continuation:
         runtime_context["recovery_context"] = continuation
@@ -696,12 +721,7 @@ def create_task_attempt_and_prompt(
         "request_event_fingerprint": event["event_fingerprint"],
         **({"target_base_branch": event["base_branch"]} if event.get("base_branch") else {}),
         **({"target_base_branch": runtime_context["target_base_branch"]} if continuation else {}),
-        **(
-            {"pre_pr_review_required": True}
-            if route_result.get("pre_pr_review_plan")
-            or (retrigger_wakeup_id and pre_pr_review.session(conn, task_id=parent_task_id))
-            else {}
-        ),
+        **({"pre_pr_review_required": True} if route_result.get("pre_pr_review_plan") or previous_review else {}),
         **(
             {"refreshed_context": related_events}
             if existing
@@ -833,9 +853,9 @@ def create_task_attempt_and_prompt(
         attempt_id,
         prompt_path,
         worktree_result,
-        previous_review=pre_pr_review.session(conn, task_id=parent_task_id)
-        if retrigger_wakeup_id or task_metadata.get("pre_pr_review_retry")
-        else None,
+        previous_review=previous_review
+        or (pre_pr_review.session(conn, task_id=parent_task_id) if task_metadata.get("pre_pr_review_retry") else None),
+        refresh_candidate_handoff=refresh_candidate_handoff,
     )
     for artifact_type, path in [
         ("prompt", prompt_path),

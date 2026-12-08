@@ -6,7 +6,7 @@ from dataclasses import replace
 from tests.support import PACKAGE_ROOT  # noqa: F401
 from robert_agent.context import prompts as render_prompt
 from robert_agent.context.prompt_contract import ContextItem, OutputContract, PromptInput
-from robert_agent.context.native_prompts import review_evaluate_input
+from robert_agent.context.native_prompts import candidate_verification_input, review_evaluate_input
 from robert_agent.workflows.review import files as review_files
 from robert_agent.workflows import routes as route
 
@@ -25,6 +25,25 @@ class PromptScopeTests(unittest.TestCase):
                     "Retain the original command, exit status and evidence location",
                 ):
                     self.assertIn(requirement, prompt)
+
+    def test_new_pr_handoff_keeps_required_gates_replayable_after_base_refresh(self):
+        prompt = self.render("new-pr")
+        self.assertIn("repeatable on a refreshed candidate", prompt)
+        self.assertIn("one-off scripts and reports", prompt)
+        self.assertIn("explicitly required by the request or repository", prompt)
+
+    def test_candidate_verifier_distinguishes_gate_outcome_from_intermediate_attempts(self):
+        request = candidate_verification_input(
+            {"head_sha": "a" * 40, "base_sha": "b" * 40},
+            {"candidate_path": "/candidate.json", "candidate_sha256": "c" * 64},
+            [["pnpm", "type-check"]],
+        )
+        prompt = render_prompt.render_prompt(request).text
+        self.assertIn("one current outcome per gate", prompt)
+        self.assertIn("writable scratch space", prompt)
+        self.assertIn("Preserve unresolved required failures", prompt)
+        historical = render_prompt.render_prompt(request, stage_version=1).text
+        self.assertNotIn("one current outcome per gate", historical)
 
     def test_review_template_versions_use_fixed_resources_and_reject_unknown_versions(self):
         manifest = {

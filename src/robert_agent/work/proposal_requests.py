@@ -10,7 +10,7 @@ def pending(conn, config, repo_ids=None):
     setting = (config or {}).get("proposer", {})
     if not setting.get("enabled"):
         return []
-    return proposals.current(conn, status="approved", repo_ids=repo_ids)
+    return proposals.current(conn, status="approved", repo_ids=repo_ids, include_reflections=False)
 
 
 def request_body(row):

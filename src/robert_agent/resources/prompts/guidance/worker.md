@@ -35,6 +35,9 @@ Reuse a passed check only while its relevant source content, tests, dependency l
 
 Inspect commit hooks before scheduling expensive validation. Hook results can satisfy only the checks they actually execute against the final content, when repository instructions permit that evidence. If a hook changes files, invalidate affected earlier checks and verify the resulting content. Do not disable or bypass hooks, omit required checks, or silently narrow their scope to reduce CPU use.
 
+## refresh-candidate-handoff
+Prepare a fresh verification handoff for the existing candidate. Start by inspecting the assigned branch against the current target base. Preserve its authorized changes and reuse its commits when the request is already implemented. Run all checks required by the request and repository on the current candidate. Derive revision ranges from the current base and head. Use fresh writable destinations for coverage, benchmarks, and other generated files. Keep prior handoffs and artifacts read-only. Record the commands and results from this attempt. Treat one-off verification helpers as supplemental unless the request or repository explicitly requires them. Leave any unresolved required checks visible as failures.
+
 ## resume
 Resume Previous Attempt:
 - This is a resume attempt for the same task, not a fresh task.

@@ -42,6 +42,8 @@ STAGES = {
     "vote.synthesize": StageProfile("atomic-files", ("synthesis",), boundary="vote", guidance=("receipt-summary",)),
     "proposer.route": StageProfile("stdout-json", ("proposal_route",), tools=False),
     "proposer.evaluate": StageProfile("stdout-json", ("proposal_assessment",), tools=False),
+    "proposer.reflect": StageProfile("stdout-json", ("proposal_findings",), tools=False),
+    "proposer.disclosure": StageProfile("stdout-json", ("proposal_disclosure",), tools=False),
     "supervision.diagnose": StageProfile("stdout-json", ("diagnosis",), tools=False),
     "supervision.decide": StageProfile("stdout-json", ("decision",), tools=False),
 }
@@ -57,7 +59,7 @@ GUIDANCE = {
         ("backport", "Work", ("backport",)),
         ("worker", "Boundaries", ("worker-boundaries",)),
         ("worker", "Work", ("collaboration", "resume", "skill-discovery", "skills", "memory", "knowledge")),
-        ("worker", "Verification", ("unit-tests", "verification")),
+        ("worker", "Verification", ("unit-tests", "verification", "refresh-candidate-handoff")),
         ("worker", "Delivery", ("memory-delta", "memory-used", "remediation-evidence", "receipt-summary")),
         (
             "feedback",

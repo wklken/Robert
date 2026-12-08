@@ -7,7 +7,7 @@ const detail = document.getElementById("proposal-detail");
 const labels = {
   en: {
     pending: "Needs decision", held: "On hold", discarded: "Discarded",
-    approved: "Approved, awaiting admission", admitted: "Admitted", blocked: "Needs review",
+    approved: "Approved", admitted: "Admitted", blocked: "Needs review",
     today: "Today’s recommendations", investigating: "Investigating",
     priority: "Priority", recommendation: "Recommendation", feasibility: "Feasibility", analyzed_at: "Last evaluated",
     high: "High", medium: "Medium", low: "Low", ready: "Ready", investigate: "Investigation recommended",
@@ -21,7 +21,10 @@ const labels = {
     verification: "Acceptance checks", risks: "Risks", evidence: "Code evidence", decisions: "Decision history",
     execution: "Execution progress", relatedPR: "View linked PR", board: "View on board", feedback: "Ticket updates",
     reason: "Decision note", optionalReason: "Optional note",
-    action_approve: "Approve", action_hold: "Hold", action_discard: "Discard",
+    action_approve: "Approve", acceptReflection: "Accept proposal", reflectionAccepted: "Accepted for triage",
+    recent_reflection: "Recent reflection", architecture_review: "Architecture review",
+    reflectionTicket: "Tracking ticket", ticketUncertain: "Ticket creation is awaiting confirmation",
+    priorityEvidence: "New priority evidence", action_hold: "Hold", action_discard: "Discard",
     work_queued: "Queued", work_running: "Running", work_publishing: "Publishing", work_waiting_for_user: "Needs clarification",
     work_in_review: "Awaiting PR review", work_pr_merged: "PR merged", work_pr_closed: "PR closed",
     work_completed: "Completed", work_canceled: "Canceled", work_failed: "Failed",
@@ -32,7 +35,7 @@ const labels = {
   },
   zh: {
     pending: "待决策", held: "暂缓", discarded: "已放弃",
-    approved: "已批准，待受理", admitted: "已受理", blocked: "待复核",
+    approved: "已批准", admitted: "已受理", blocked: "待复核",
     today: "今日推荐", investigating: "调查中",
     priority: "优先级", recommendation: "推荐程度", feasibility: "可行性", analyzed_at: "最后分析",
     high: "高", medium: "中", low: "低", ready: "可处理", investigate: "建议先调查",
@@ -46,7 +49,10 @@ const labels = {
     verification: "验收", risks: "风险", evidence: "代码证据", decisions: "决策记录",
     execution: "执行进度", relatedPR: "查看关联 PR", board: "查看工作看板", feedback: "单据回评",
     reason: "决策备注", optionalReason: "备注（可选）",
-    action_approve: "处理", action_hold: "暂缓", action_discard: "放弃",
+    action_approve: "处理", acceptReflection: "接受提案", reflectionAccepted: "已接受，待跟进",
+    recent_reflection: "近期反思", architecture_review: "架构审查",
+    reflectionTicket: "跟踪工单", ticketUncertain: "正在核对建单结果",
+    priorityEvidence: "新的提级依据", action_hold: "暂缓", action_discard: "放弃",
     work_queued: "已入队", work_running: "运行中", work_publishing: "发布中", work_waiting_for_user: "待澄清",
     work_in_review: "等待 PR 评审", work_pr_merged: "PR 已合并", work_pr_closed: "PR 已关闭",
     work_completed: "已完成", work_canceled: "已取消", work_failed: "执行失败",
@@ -136,12 +142,19 @@ function showDetail(proposal) {
   detail.replaceChildren(
     node("h2", proposal.title),
     appendJoined(node("p", undefined, "proposal-meta"), proposal.proposal_id, `v${proposal.revision}`,
-      translatedNode("span", proposal.status, proposal.status)),
+      translatedNode("span", proposal.reflection && proposal.status === "approved" ? "reflectionAccepted" : proposal.status, proposal.status)),
   );
   const source = sourceLink(proposal.source_url, "source");
   if (source) detail.append(source);
   if (proposal.blocked_reason) detail.append(node("p", proposal.blocked_reason));
   const report = proposal.report;
+  if (proposal.reflection) detail.append(translatedNode("p", proposal.reflection));
+  if (proposal.ticket?.status === "confirmed") {
+    const link = sourceLink(proposal.ticket.url, "reflectionTicket");
+    if (link) detail.append(link);
+  } else if (["creating", "uncertain"].includes(proposal.ticket?.status)) {
+    detail.append(translatedNode("p", "ticketUncertain"));
+  }
   showAssessment(detail, report);
   if (report.routing_reason) detail.append(node("p", report.routing_reason));
   if (proposal.defer_until) {
@@ -157,11 +170,23 @@ function showDetail(proposal) {
     commit.append(node("code", report.commit));
     detail.append(commit);
   }
-  if (report.evidence?.length) {
+  const references = [...(report.evidence || []), ...(report.reflection_priority?.evidence || [])];
+  if (report.reflection_priority) detail.append(translatedNode("h3", "priorityEvidence"), node("p", report.reflection_priority.summary));
+  if (references.length) {
     const evidence = node("ul");
-    for (const item of report.evidence) {
+    for (const item of references) {
       const entry = node("li");
-      entry.append(node("code", item.path + ":" + item.line), document.createTextNode(" " + item.reason));
+      const link = sourceLink(item.url, "source");
+      if (link) {
+        if (item.path) {
+          delete link.dataset.i18n;
+          link.textContent = item.path + ":" + item.line;
+        }
+        entry.append(link);
+      } else if (item.path) {
+        entry.append(node("code", item.path + ":" + item.line));
+      }
+      if (item.reason) entry.append(document.createTextNode(" " + item.reason));
       evidence.append(entry);
     }
     detail.append(translatedNode("h3", "evidence"), evidence);
@@ -240,10 +265,12 @@ function showActions(proposal, session) {
   actions.append(reason);
   const requestKeys = new Map();
   for (const action of choices) {
+    if (proposal.reflection && ["investigate", "assign"].includes(action)) continue;
     if (action === "assign" && !repositoryCandidates.length) continue;
     if (action === "approve" && ["investigate", "unassessed", "needs_clarification"].includes(proposal.report.feasibility)) continue;
     if (action === "investigate" && ["unassessed", "needs_clarification"].includes(proposal.report.feasibility)) continue;
-    const button = translatedNode("button", `action_${action}`);
+    const label = proposal.reflection && action === "approve" ? "acceptReflection" : `action_${action}`;
+    const button = translatedNode("button", label);
     button.className = action === "approve" ? "shell-button primary" : "shell-button";
     button.type = "button";
     button.addEventListener("click", async () => {
@@ -283,7 +310,8 @@ function render(proposal, session) {
   showDetail(proposal);
   showActions(proposal, session);
   translate();
-  if (["approved", "investigating"].includes(proposal.status) || (proposal.status === "admitted" && (
+  if ((!proposal.reflection && ["approved", "investigating"].includes(proposal.status)) ||
+      ["creating", "uncertain"].includes(proposal.ticket?.status) || (proposal.status === "admitted" && (
     !proposal.work?.terminal ||
     proposal.feedback?.some(receipt => receipt.status === "pending")
   ))) {
@@ -297,6 +325,7 @@ function proposalPreview(proposal) {
   link.href = "/proposals?id=" + encodeURIComponent(proposal.proposal_id);
   const feasibility = proposal.report.feasibility;
   const metadata = appendJoined(node("p", undefined, "proposal-meta"), proposal.repository,
+    proposal.reflection && translatedNode("span", proposal.reflection),
     feasibility && translatedNode("span", feasibility, feasibility));
   entry.append(link, metadata);
   if (proposal.report.summary) entry.append(node("p", proposal.report.summary, "proposal-summary"));
