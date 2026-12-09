@@ -7,20 +7,18 @@ Read the entire guide before executing commands. This guide describes its own
 Git revision, which can be newer than the PyPI release. Do not mix a release
 package with main-branch configuration or instructions.
 
-For human operators, use the [manual guide (中文)](human-install.md). This is
-installation work, not permission to run a real GitHub task. Skills installed
-in the host agent do not change the user's deployment authorization.
+For human operators, see the [manual guide (中文)](human-install.md) and the
+[optional feature guide](guides.md#optional-features). A live GitHub task has its
+own acceptance step and requires the user's authorization.
 
 ## Goal
 
 - Install `robert-github-agent`.
 - Configure Robert for one existing local GitHub repository.
-- Install and configure agent-memory, Basic Memory, and Dream using the
-  [companion deployment guide](features/agent-memory-dream.md), including actual
-  Worker hooks, the source roster, and cron jobs.
 - Validate GitHub CLI authentication and the configured worker.
-- Prepare Supervisor to manage both daemon and web.
+- Prepare the daemon and local read-only Web using the selected service manager.
 - Start unattended operation only after explicit user confirmation.
+- Configure and verify the optional capabilities selected by the user.
 
 ## Safety Rules
 
@@ -56,14 +54,38 @@ Determine safely or ask the user for:
    commit identity. Use a dedicated checkout rather than one with unrelated work.
 9. Any existing Robert service or Supervisor configuration that must be
    preserved or stopped before starting this instance.
-10. Approved private agent-memory repository and tool SHA, memory service account,
-    project catalog, complete source/profile roster, Dream coordinator and initial
-    batch, model command/authentication, and cron timezone. Reuse an existing
-    cluster's enrollment and completed backfill records when joining it.
 
 The authenticated `gh` account, configured listening account, and trusted human
 actor are different roles. Verify each; `github.account` does not switch gh login.
 Use a distinct trusted human to trigger the first task: bot-authored mention comments do not trigger new work. Also identify the OS account that will run the service.
+
+## Choose Optional Capabilities
+
+The baseline is one GitHub repository, one authenticated worker, the daemon,
+and local read-only Web. It works with the standard `robert init` configuration.
+Agent Memory, Basic Memory, and Dream are required only when the deployment
+includes that companion stack.
+
+Use the table to select capabilities during setup or add them to an existing
+instance. Open each selected guide at the installed revision before editing.
+If a capability is absent from that release, record it and identify a source
+revision or later release that supports it.
+
+| User goal | Setup guide | Acceptance evidence |
+| --- | --- | --- |
+| Route work across repositories, models, Workers and Skills | [Repositories](guides.md#multiple-repositories) · [Workers](guides.md#worker-adapters) · [Skills](guides.md#external-skills) | Effective repository routes in `config show` and a task run by the selected worker |
+| Enable multi-model PR review, A/B voting or a new PR's first review round | [Review and voting](guides.md#review-voting-and-first-pr-review) | Independent stages in `task stages` and the remote report. For a new PR, confirm the draft, final SHA and requested handoff receipts |
+| Repair CI failures or merge conflicts on managed PRs | [PR remediation](guides.md#pr-ci-and-conflict-remediation) | A repair on the intended PR snapshot and verification of its resulting head |
+| Observe stalls, recover known failures, or enable model decisions and controller repair | [Task supervision](guides.md#task-supervision-and-controller-repair) | Fresh supervision coverage and recorded decision or recovery evidence for the selected mode |
+| Reply, retry or decide proposals from Web | [Writable and remote Web](guides.md#local-web-ui) | An authorized operator action in the intended repository |
+| Receive chat notices, answer questions or dispatch tasks in WeCom/OpenClaw | [OpenClaw](guides.md#openclaw) | A real notice and authorized reply in the bound chat, plus an Issue receipt if dispatch was selected |
+| Receive work from TAPD | [TAPD](guides.md#tapd-intake) | A trusted mention produces a TAPD-sourced task and a reply on the original ticket |
+| Surface proposals, daily recommendations or repository reflections | [Proposer](guides.md#proposals-and-scheduled-repository-reviews) | Evidence in `/proposals`, plus a scoped digest or external filing receipt when enabled |
+| Share session memory across machines and run Dream | [Memory and Dream](guides.md#memory-and-dream) | Actual worker recall, completion indexing and a successful Dream run on the coordinator |
+
+Record the selected repositories, identities, scheduled processes and expected
+remote effects for each capability. For a fresh deployment, verify the baseline
+first, then apply and verify integrations one at a time.
 
 ## Setup Procedure
 
@@ -238,15 +260,6 @@ applying them. `robert init --force` replaces the file; it does not preserve cus
 
 ### 7. Validate Readiness
 
-First complete the [Agent Memory and Dream deployment guide](features/agent-memory-dream.md)
-through installation, local configuration, Basic Memory indexing, and actual
-Worker profile integration. Prepare its cron definitions and verify the initial
-Dream prerequisites. These are required new-machine setup steps; Robert's
-installation and readiness commands do not perform or validate them. Respect
-the deployment's authorization for model calls and observation publication.
-If live memory checks are pending, report them explicitly and keep deployment
-acceptance incomplete until they can be verified.
-
 ```bash
 robert config validate \
   --config ~/.config/robert/config.yml \
@@ -275,10 +288,11 @@ miss the upstream permission-mode check. When live execution is authorized,
 verify a newly created task starts the configured Claude worker after restart;
 otherwise report that check as pending without creating remote test objects.
 
-### 8. Prepare Supervisor for Daemon and Web
+### 8. Prepare the Daemon and Web Services
 
-Follow the complete [Supervisor procedure](guides.md#daemon-service), including
-its `supervisord.conf` example. Read that section before writing the file.
+For a manually managed setup, follow the complete
+[Supervisor procedure](guides.md#daemon-service), including its
+`supervisord.conf` example.
 
 - Resolve actual executable and home paths; create the required `run` and
   `logs` directories under the intended runtime directory.
@@ -286,8 +300,8 @@ its `supervisord.conf` example. Read that section before writing the file.
   `robert-web`, and preserve any existing Supervisor setup. Ask before replacing
   an existing configuration.
 - Use the same explicit `--config` path for both programs. Start with Web on
-  `127.0.0.1:8765`, read-only; use `--writable --operator ...` only if requested.
-  Remote binding also requires `--allow-remote` and an authenticated proxy.
+  `127.0.0.1:8765`, read-only. For writable or remote access, follow the
+  [Web flags and authentication setup](guides.md#local-web-ui).
 - Verify the start environment can locate Git, `gh`, Python, and the worker.
   Do not put credentials into Supervisor configuration.
 - Identify an existing native service or earlier process before starting another
@@ -301,20 +315,23 @@ systemd on Linux with a usable user bus, Supervisor on other Linux hosts, and
 launchd on macOS. The default target `all` installs daemon and independent task
 supervision. Only the Supervisor backend includes Web; its generated Web command
 defaults to read-only access on `127.0.0.1:8765`. Reinstallation overwrites the
-selected definitions. If the user chooses the automatic service path,
-preview with `robert service install --dry-run --output json`, inspect the
-backend and content, then follow the backend-specific guide before starting.
+selected definitions. For daemon-only installation, preview with
+`robert service install --target daemon --dry-run --output json`. Inspect the
+backend and generated definition, then follow the
+[service guide](guides.md#automatic-service-backend-alternative). With systemd
+or launchd, manage `robert web run` separately.
 
 ### 9. Confirm Before Starting
 
 Explain which repository and GitHub events Robert will monitor, that accepted
 tasks can publish authorized GitHub actions, the chosen Web access mode, and
-any handoff from an existing service. Include the separate memory cron jobs:
-collection can call the model and push observations; daily Dream runs only on
-the designated coordinator. Ask the user for explicit confirmation before starting unattended operation.
+any handoff from an existing service. Include any selected independent services
+and their external effects. Ask for explicit confirmation before starting
+unattended operation.
 
-Only after confirmation, stop the identified earlier instance if applicable,
-then start Supervisor:
+After confirmation, coordinate the handoff from an earlier instance if
+applicable. Check running tasks and pending delivery before stopping the earlier
+service. For a manually managed setup, start Supervisor:
 
 ```bash
 supervisord -c ~/.config/robert/supervisord.conf
@@ -326,17 +343,15 @@ Wait past the configured `startsecs` and verify that both `robert-daemon` and
 `/operations` and the two programs' logs for daemon activity or startup failures.
 Use the actual executable paths resolved in step 8 if not available on PATH.
 
-Within the confirmed authorization, enable the prepared memory cron jobs and
-complete the [memory acceptance checks](features/agent-memory-dream.md#deployment-acceptance).
-Keep periodic collection and daily Dream in cron; the stdio MCP client starts
-its own Basic Memory processes. Verify real execution and results separately
-from Robert's Supervisor statuses.
+For an automatically managed setup, start the already installed target, such as
+`robert service start --target daemon`, and check
+`robert service status --target daemon --output json`. Verify the Web process
+separately when it has its own service.
 
 Starting live polling can execute queued work and write to GitHub. Do not create
 remote test objects during setup or claim that the first cycle made no writes
-without evidence. If the user has not confirmed startup, finish with Supervisor
-prepared and both processes not started; do not report unattended operation as
-verified.
+without evidence. If startup is pending, report the service definitions as
+prepared and the runtime checks as pending.
 
 ### 10. Optional first-task verification
 
@@ -354,6 +369,24 @@ The manual Supervisor example manages daemon and Web; `robert supervisor` is
 an additional independent observer, not the external Supervisor process manager.
 Host reboot startup is the host service manager's responsibility.
 
+### 11. Apply and Verify Selected Capabilities
+
+For each selected capability, use the [optional feature guide](guides.md#optional-features)
+to merge the relevant settings into the existing YAML, service command,
+or integration configuration. Validate before applying the change. Recheck the
+effective repository and route scope, start or reload the relevant process,
+then gather the evidence for that feature. A successful `config validate` or
+`doctor` only covers the checks those commands perform. Test remote effects
+with the user's authorization.
+
+If the user selected Agent Memory and Dream, use the
+[companion deployment guide](features/agent-memory-dream.md). Confirm the
+approved private Git repository and tool SHA, service account, project and
+source enrollment, actual worker profiles, gateway access, cron timezone and
+Dream coordinator. Verify recall, completion events and indexing on the real
+worker, and Dream on the designated coordinator. Collection can call the chosen
+model and push observations to the memory repository.
+
 ## Final Report
 
 Report:
@@ -362,19 +395,19 @@ Report:
 - Configuration path: `~/.config/robert/config.yml`.
 - Runtime data path: `~/.local/share/robert/`.
 - Repository and worker selected.
-- Doctor result, Supervisor configuration path, both program statuses, Web URL,
-  and access mode; distinguish prepared, started, and verified states.
+- Doctor result, service backend and definition paths, daemon and Web status,
+  Web URL and access mode. Distinguish prepared, started, and verified states.
 - Configured listening account, actual gh account, trusted human, default branch, and verified Git remotes (without credentials).
 - First-task verification status and observed GitHub result, if authorized.
-- Agent-memory tool SHA, Basic Memory version, configuration/state paths,
-  service account, source/profile enrollment, actual recall/completion checks,
-  cron jobs/timezone, and initial/daily Dream results. Distinguish a configured
-  job from a successful execution and a generated proposal from approved knowledge.
+- For each selected capability, report the configuration scope, services,
+  verification evidence and pending live checks. If the companion memory stack
+  was selected, include the tool SHA, Basic Memory version, source/profile
+  enrollment, real recall and completion evidence, cron timezone and Dream status.
 - Every skipped, blocked, or failed check.
 
 Preparation success means Robert is installed, configuration is valid, doctor
-checks pass, Supervisor configuration is ready, and no GitHub write occurred during setup
+checks pass, service definitions are ready, and no GitHub write occurred during setup
 verification. Report a skipped startup explicitly. Unattended-operation readiness
-additionally requires user-confirmed startup and evidence from both programs and
-daemon activity, plus the companion memory deployment acceptance checks;
-report any GitHub effects observed after startup separately.
+requires user-confirmed startup and evidence from the selected processes and
+daemon activity. Report the first real task and any other observed remote
+effects separately.
