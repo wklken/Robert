@@ -9,6 +9,10 @@ Use the [manual installation guide (中文)](human-install.md) or the
 before installing: a PyPI release can be older than the current main branch.
 Both paths cover GitHub authentication, worker selection, Git remotes,
 configuration, readiness checks, and daemon/Web startup.
+For a basic instance, prepare one repository and one authenticated worker.
+Run the [baseline readiness checks](agent-install.md#7-validate-readiness) and
+[first task](first-task.md). Use [Optional Features](#optional-features) as you
+add integrations.
 
 ## First Repository
 
@@ -95,6 +99,25 @@ Source enrichment caches and durable scan batches include a context format
 version. A context-mismatched batch waits for a fresh scan before admission.
 Attempts retain their original input archives; a new scan does not rewrite a
 completed attempt or answer a waiting task.
+
+### Polling, capacity and retention
+
+Use `daemon.scan_on_start: true` if the resident daemon should request a GitHub
+scan on startup. Otherwise, the initial scan normally waits for
+`github.polling.fallback_seconds` (default 300). Tune
+`github.rate_limit.min_search_remaining` and `min_core_remaining` only when you
+have an API budget for the listening account. Inspect scan and publication
+activity in Web's `/operations`.
+
+Use the [scheduler defaults](reference.md#scheduling-and-timeout-defaults) to
+size task slots, model slots, per-cycle dispatch and publication separately.
+Automatic diagnostic pruning runs by default under `maintenance.enabled`.
+Configure `maintenance.retention` for cycle logs and daemon events. Verify
+capacity and running work with:
+
+```bash
+robert status --tasks --quick --config ~/.config/robert/config.yml --output json
+```
 
 ## Worker Adapters
 
@@ -223,6 +246,239 @@ and CI remediation still enforces its required skills.
 robert doctor --config ~/.config/robert/config.yml --output json
 ```
 
+## Optional Features
+
+Pick the feature that matches the work you want Robert to do:
+
+| Goal | Configuration entry |
+| --- | --- |
+| Review existing PRs with several models, request a vote, or review Robert's own new PRs | [Review, voting and first PR review](#review-voting-and-first-pr-review) |
+| Attempt a repair when a managed PR has failing CI or a conflict | [PR CI and conflict remediation](#pr-ci-and-conflict-remediation) |
+| Watch for stalls, authorize bounded recovery or repair the controller | [Task supervision and controller repair](#task-supervision-and-controller-repair) |
+| Reply, retry, cancel or approve proposals from the board | [Local Web UI](#local-web-ui) |
+| Send operator messages, answer questions or dispatch from chat | [OpenClaw](#openclaw) |
+| Accept and deliver work from TAPD tickets | [TAPD intake](#tapd-intake) |
+| Review proposed work and run scheduled repository reviews | [Proposals and scheduled repository reviews](#proposals-and-scheduled-repository-reviews) |
+| Use built-in project hints or add shared session memory and Dream | [Memory and Dream](#memory-and-dream) |
+
+Use examples from the installed Git tag or source revision. Development
+revisions can share the same `robert --version` string with a PyPI release.
+Merge each YAML fragment into the existing mapping. For examples with
+`repos:`, find the entry by `full_name` and retain its checkout, worktree,
+branch, trusted actors, and route settings. Use the repository, worker, model,
+path, and identity values from your deployment.
+
+```bash
+robert config path
+robert config validate --config ~/.config/robert/config.yml --output json
+robert config show --config ~/.config/robert/config.yml --output json
+robert doctor --config ~/.config/robert/config.yml --output json
+```
+
+Use `config show` to inspect effective settings, including each repository's
+routes and PR automation. Keep editing the original v2 YAML. Restart the
+affected Robert processes through their service manager when applying a change.
+Check the relevant page, task, or publication receipt after activation.
+
+### Review, voting and first PR review
+
+Configure the two named workers first using [Worker Adapters](#worker-adapters).
+Enable only the route blocks you need. These settings can go under global
+`routes` or under the target repository's `routes`. A repository's native
+review/vote block replaces the corresponding global block. For each native
+route, the first participant must be the effective route worker.
+
+```yaml
+scheduler:
+  model_max_concurrency: 4
+routes:
+  review-pr:
+    worker: codex_reviewer
+    multi_agent_review:
+      enabled: true
+      workers: [codex_reviewer, claude_reviewer]
+      author_allowlist: [maintainer]
+  vote:
+    worker: codex_reviewer
+    multi_agent_vote:
+      enabled: true
+      workers: [codex_reviewer, claude_reviewer]
+```
+
+- **Existing PR review.** A trusted user requests a review on an eligible PR.
+  The allowlist matches the PR author. Participants use their own Worker models
+  and effort, and review and vote share `scheduler.model_max_concurrency`.
+  See [multi-model PR review](features/multi-model-review.md).
+- **Voting.** A trusted user submits an explicit request such as
+  `@robert-bot vote: compare A and B on reliability and maintenance cost`.
+  The prepared options, independent votes, and combined report belong to one round.
+  See [multi-agent voting](features/multi-agent-vote.md).
+- **First review for Robert's new PRs.** Under the target repository, set
+  `routes.new-pr.pre_pr_review.workers: [codex_reviewer, claude_reviewer]`
+  using the nested YAML in the [first-round review guide](features/pre-pr-review.md).
+  Robert opens a draft after initial verification, reviews the recorded candidate,
+  and delivers the report and any verified changes on that PR. To mark the draft
+  ready, add `post_review.ready_for_review: true` under `pre_pr_review`. To
+  transition its TAPD source, configure `post_review.tapd` with the registered
+  project and exact workflow state IDs. The optional `deployment_validation`
+  block requires a supported repository, a configured worker, and a real
+  skill and test environment. Follow the [deployment validation prerequisites](features/pre-pr-review.md#blueking-api-gateway-本地部署验证).
+
+For the selected route, confirm the recorded stages with
+`robert task stages TASK_ID --history --output json`. Compare the observed SHA
+and final `robert task show TASK_ID --output json` receipts with the actual PR
+review/report or vote on GitHub.
+
+### PR CI and conflict remediation
+
+Add the desired settings to one repository. Both repair policies are opt-in.
+For CI, choose exact check names with `check_allowlist` or workflow paths with
+`workflow_path_allowlist`. Use `observed` if path-filtered workflows may be
+absent from a PR's current head. The default `all` waits for all selectors.
+
+```yaml
+repos:
+  - full_name: example/backend
+    # Retain the existing checkout, worktrees, branch and trusted actors.
+    pr_automation:
+      conflict:
+        enabled: true
+      ci:
+        enabled: true
+        check_mode: observed
+        workflow_path_allowlist: [.github/workflows/backend.yml]
+```
+
+Install `fast-preflight` and the applicable `fast-test-fix` or
+`fast-conflict-fix` Skill in the service account's configured
+[`skills.search_paths`](#external-skills). The bot needs write access to the
+managed PR branch, and CI repairs need failure evidence such as Actions logs.
+With `supervision.mode: decide`, the default
+`dispatch_mode: follow_supervision` requires a matching decision grant.
+Set `dispatch_mode: direct` on the same `pr_automation` block to allow the
+first eligible repair for a PR snapshot without that grant. Further repairs
+remain subject to retry and decision policy.
+
+Verify against a managed PR with an intended failure. Look for the CI or
+conflict episode on the board, confirm its snapshot and repair result, and
+recheck the pushed SHA and GitHub checks. See
+[PR automation limits and selector examples](reference.md#workers-routes-and-repository-overrides).
+
+### Task supervision and controller repair
+
+The independent observer uses the same configuration and database as the
+daemon. Add it after the database has been initialized. The default
+`supervision.mode: observe` records incidents and coverage when the observer
+is running. Set `mode: off` to disable it.
+
+```bash
+robert supervisor check --config ~/.config/robert/config.yml --output json
+robert service install --target supervisor --config ~/.config/robert/config.yml --dry-run --output json
+robert supervisor status --config ~/.config/robert/config.yml --output json
+```
+
+Use the preview to inspect the native service definition before installing and
+starting it. If you manage Supervisor yourself, add a separate program running
+`robert supervisor run --config /absolute/path/to/config.yml` under the same
+service account. After startup, check for fresh health and coverage in
+`supervisor status`.
+
+| Desired scope | Configuration |
+| --- | --- |
+| Record incidents or add advisory model diagnosis | Use `mode: observe`. Add a no-tool `supervision.diagnosis` profile only if you want model diagnosis. [Diagnosis setup](features/task-supervision.md#optional-semantic-diagnosis) |
+| Recover known failures | Set `mode: recover_known` and bind `supervision.recovery.repositories` and `allowed_actions` to the intended scope. Confirm recovery receipts. [Recovery setup](features/task-supervision.md#known-recovery-paths) |
+| Let a model choose among allowed next actions | Set `mode: decide` and configure a dedicated no-tool `supervision.decision` profile with its own budget and timeouts. [Decision setup](features/task-supervision.md#model-decisions-for-issue-and-pr-progress) · [Local gateway](features/task-supervision.md#local-model-gateway) |
+| Prepare or implement a repair for a proven Robert defect | Start with `supervision.repair.mode: backlog` and a registered maintenance repository. Self-repair alongside `decide` also requires `repair.self_repair: true` and a separate diagnosis profile. Automatic repair requires an isolated launcher, a dedicated `command` worker, explicit actions and verification commands. Configure a trusted deployment bridge separately if needed. [Engineering repair setup and proofs](features/task-supervision.md#engineering-repairs-and-deployment-evidence) |
+
+Check the decision, recovery, and deployment evidence independently of the
+observer's health. Disabling a mode stops new grants. Reconcile outstanding
+claims and unknown remote effects using the recorded receipts.
+
+### TAPD intake
+
+Install and authenticate the TAPD CLI as the Robert service account. Add the
+following YAML using one registered repository. Put credentials in the TAPD
+CLI's supported authentication, outside Robert's YAML.
+
+```yaml
+tapd:
+  enabled: true
+  executable: tapd
+  mention_name: robert-bot
+  projects:
+    - host: tapd.example.com
+      workspace_id: "20001234"
+      trusted_user: maintainer
+      accept_after: "2026-12-09T09:00:00+08:00"  # Use your activation time and timezone.
+      label_rules:
+        - label: robert-backend
+          repository: example/backend
+```
+
+After the daemon loads the change, have the trusted TAPD user add a new
+`@robert-bot` analysis request to a ticket with exactly one matching label.
+Check the task's source and repository, then verify the reply on the same
+ticket. Consult the [TAPD guide](features/tapd.md) for clarifications, PR delivery
+and status handling.
+
+### Proposals and scheduled repository reviews
+
+Start with one registered GitHub repository and a service-owned metadata file
+for the [local model gateway](features/task-supervision.md#local-model-gateway).
+For embedded discovery, keep `schedule.enabled` at its default `false`.
+The daemon looks for work opportunistically after 09:00 Asia/Shanghai.
+
+```yaml
+proposer:
+  enabled: true
+  publish_comments: false
+  github_repositories: [example/backend]
+  github_assignees: [maintainer]
+  gateway_metadata: /opt/robert/gateway/metadata.json
+  model: your-model-id
+```
+
+Open `/proposals` and check source refresh, the analysis timestamp and code
+evidence. Enable [writable Web](#local-web-ui) for investigation, approval,
+deferral or dismissal. Approving a proposal can submit real work to the daemon.
+`publish_comments` controls Proposer's source progress comments and the
+associated TAPD start transition. Formal work still follows its own delivery
+policy.
+
+For daily analysis and a chat digest, configure `proposer.schedule.enabled: true`
+with a named `worker` whose model the gateway accepts and a reachable Web
+`web_url`. Set up [operator messaging](#openclaw) for the digest and run
+`robert cron --config ~/.config/robert/config.yml` beside the daemon.
+`schedule` takes over discovery from the daemon. To include TAPD, use one
+registered project and separate to-do and started state IDs for stories and bugs.
+See the [complete scheduled example](features/proposer.md#配置每日推荐).
+
+On revisions that support it, add `proposer.reflection.<owner/repo>` to run
+`recent_reflection` over recent commits or `architecture_review` over configured
+source directories. Pick the review interval and time. The same `robert cron`
+process runs both jobs. Keep the default `auto_github: false` to triage findings
+locally. Review the filing policy before enabling it. A manual dry run can
+call the model and returns counts without persisting proposals or filing items:
+
+```bash
+robert cron --config ~/.config/robert/config.yml --reflection recent_reflection --repo example/backend --dry-run
+```
+
+After a scheduled run, check the proposals and the actual digest in the
+authorized conversation. See [reflection and architecture review](features/proposer.md#仓库反思与架构审查)
+for the YAML, architecture dry run, source options and filing behavior.
+
+### Memory and Dream
+
+Robert's built-in [project memory](features/project-memory.md) can store scoped
+technical hints from accepted task results in its own database. For cross-machine
+session collection, approved knowledge recall, and Dream, provision the
+[separate Agent Memory stack](features/agent-memory-dream.md) when selected.
+That deployment needs access to the companion Git repository, a real project
+and worker enrollment, Basic Memory indexing, and separate host cron jobs.
+Verify actual worker recall, completion indexing, and a successful Dream run
+on the coordinator using that guide's acceptance checklist.
+
 ## Daemon Service
 
 Supervisor is the recommended way to run **both** `robert daemon run` and
@@ -302,9 +558,8 @@ into `FATAL`. On SIGTERM the daemon terminates its active child process group
 and releases its lease; `stopwaitsecs=30` leaves room for that cleanup.
 
 This example keeps Web local and read-only. For local task controls, append
-`--writable --operator YOUR_OPERATOR_NAME` to the web command. Remote binding
-also needs `--allow-remote` and an authenticated reverse proxy; confirm that
-exposure before enabling it.
+`--writable --operator YOUR_OPERATOR_NAME` to the web command. For remote
+access, follow the [Web authentication and proxy setup](#local-web-ui).
 
 Supervisor inherits the environment that starts it; it does not source shell
 startup files for each program. Start it with a `PATH` that can find `gh`, Git,
@@ -345,8 +600,11 @@ supervisorctl -c ~/.config/robert/supervisord.conf reread
 supervisorctl -c ~/.config/robert/supervisord.conf update
 ```
 
-After changing Robert's YAML, restart both programs. To stop the whole managed
-instance, use:
+After changing Robert's YAML, restart the affected Robert programs, including
+any independent task supervisor or Proposer cron that uses the same file.
+Check for active work and pending deliveries before transferring control to
+another manager or shutting down a service group. To stop an idle, manually
+managed Supervisor instance, use the following command.
 
 ```bash
 supervisorctl -c ~/.config/robert/supervisord.conf shutdown
@@ -415,6 +673,11 @@ robert web run \
   --operator "$USER"
 ```
 
+With writable Web, the task detail shows the actions currently available for
+that task, such as answering, retrying, or canceling. To verify access, use the
+intended operator and run an authorized action on a disposable task. Check the
+updated state and recorded operator in the [lifecycle board](features/web-lifecycle-board.md).
+
 Remote binding requires `--allow-remote` and authentication. You can use Robert's
 optional HTTP Basic authentication or an authenticated reverse proxy. To create a
 password verifier, run:
@@ -477,6 +740,11 @@ paths registered in SQLite.
 
 ## OpenClaw
 
+Install the plugin on the OpenClaw gateway host where the gateway can reach the
+Robert executable, configuration and database. For custom paths, set
+`robertExecutable` and `robertConfig` in
+`plugins.entries.robert-openclaw.config` as needed.
+
 ```bash
 robert openclaw install
 robert openclaw status
@@ -491,10 +759,33 @@ robert openclaw install \
 ```
 
 The plugin exposes `/robert-status`, `/robert-task`, `/robert-run`, and
-`/robert-artifact`. Opt-in messaging adds `/robert-inbox`, `/robert-respond`
-and `/robert-messaging-context`. See [operator messaging](features/operator-messaging.md)
-for sender/session authorization, worker questions and supervisor notifications.
-The plugin never starts the Robert service or installs a scheduler.
+`/robert-artifact` for inspection. Run `/robert-status` in OpenClaw to verify
+that it can reach the intended Robert instance. Robert's services are managed
+separately.
+
+- **Notifications and explicit replies.** In the intended private chat, run
+  `/robert-messaging-context`. Use the exact channel, account, conversation,
+  thread and sender returned there. Set `messaging.enabled: true`, the
+  outbound `target`, the allowed senders and registered repos, and
+  `send_after` to the activation time with a timezone. Retain that timestamp
+  across ordinary restarts. Validate and reload the daemon and any independent
+  supervisor. Verify a new notification and a scoped `/robert-respond` reply.
+  Follow the [full messaging example](features/operator-messaging.md#configure-openclaw).
+- **Issue dispatch.** Add `messaging.dispatch_enabled: true` and make sure the
+  configured repo is in scope and the bot can create Issues. Create a draft with
+  `/robert-inbox new OWNER/REPO REQUEST`, review it and submit the returned
+  command. Use its status command to check the Issue URL and final delivery.
+  See [two-step dispatch](features/issue-dispatch.md).
+- **Natural-language WeCom operations.** For a supported plugin and a bound
+  private chat, also enable `messaging.contextual_replies`, the plugin's
+  `operatorTools` and `contextualReplies`, and the required tools in the
+  WeCom agent's allowlist. Reload the gateway. Verify query, draft confirmation,
+  and a reply to an actual task question in that chat. Follow the
+  [WeCom setup and agent instructions](features/operator-messaging.md#企微自然语言操作).
+- **Delivery receipt images.** Add `messaging.receipts.enabled`, its own
+  activation timestamp and selected events. The service account needs Chromium
+  and a channel that supports image attachments. Verify delivery of an image
+  after the documented batch window. See [receipt configuration](features/operator-messaging.md#交付小票通知).
 
 Chat commands reply with short Chinese summaries. Start with `/robert-status`
 for service records, recent task states, alerts and commands to inspect problems.
