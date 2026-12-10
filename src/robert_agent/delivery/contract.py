@@ -7,6 +7,7 @@ from robert_agent.foundation.contracts.work import SourceProvider, TaskKind
 from robert_agent.foundation.tapd_identity import KINDS as TAPD_KINDS, ticket_url as tapd_ticket_url
 
 from robert_agent.delivery import policies
+from robert_agent.delivery.github_comment import quote_frontend_literals
 from robert_agent.foundation.review_recipient import decision_owner as review_decision_owner
 from copy import deepcopy
 import hashlib
@@ -14,7 +15,7 @@ import json
 import re
 
 CONTRACT_ID = "compact-v1"
-NORMALIZER_VERSION = 5
+NORMALIZER_VERSION = 6
 OUTPUTS = frozenset(output.value for output in OutputType)
 FIELDS = {
     "planned_github_actions",
@@ -481,6 +482,9 @@ def normalize(envelope, settings):
                     )
                     action[target] = scope[source]
             else:
+                if action["target_url"].startswith("https://github.com/"):
+                    decision_login = (scope.get("decision_owner") or {}).get("login") or ""
+                    action["body"] = quote_frontend_literals(action["body"], decision_login=decision_login)
                 if output_type == OutputType.PR_REVIEW_COMMENT:
                     login = scope.get("pr_authors", {}).get(action["target_url"])
                     _require(

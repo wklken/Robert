@@ -11,6 +11,7 @@ ${publication_targets}
 
 ## comment
 For comments supply type and body.
+For GitHub comments, wrap source literals such as `@include custom-scrollbar`, `@use`, `@click`, `@scope/package`, CSS colors such as `#555`, and selector IDs in inline code, including inside tables and lists. Use fenced code blocks for longer snippets. Bare `@login` and `#123` are for deliberate GitHub mentions and Issue/PR references only.
 
 ## push
 push_existing_pr has only type.

@@ -95,6 +95,53 @@ class CompactResultTests(CompactResultFixture):
         self.assertIn("action_index=1", actions[1]["body"])
         self.assertEqual(actions[0]["target_url"], "https://github.com/example/backend/pull/456")
 
+    def test_frontend_literals_are_quoted_before_saving_github_comment(self):
+        db, task, attempt, _, _ = self.prepare("comment")
+        body = (
+            "@Carlmac，参见 PR #555 和 owner/repo#555。\n\n"
+            "| @include custom-scrollbar | hover #555、active #5e5e5e |\n"
+            "显式@use引入。颜色 #123456。"
+        )
+        envelope = self.envelope(task, attempt, [{"type": "comment", "body": body}])
+
+        receipt = result.record_result(db, envelope)
+        self.assertTrue(receipt["ok"], receipt)
+        with closing(sqlite3.connect(db)) as conn:
+            (metadata,) = conn.execute("SELECT metadata_json FROM github_actions").fetchone()
+        self.assertEqual(
+            json.loads(metadata)["body"],
+            "@Carlmac，参见 PR #555 和 owner/repo#555。\n\n"
+            "| `@include` custom-scrollbar | hover `#555`、active `#5e5e5e` |\n"
+            "显式`@use`引入。颜色 `#123456`。\n\n" + result_contract.comment_marker(task, attempt, 0),
+        )
+        self.assertEqual(envelope["submission"]["planned_github_actions"][0]["body"], body)
+        self.assertEqual(result.record_result(db, envelope)["result_id"], receipt["result_id"])
+
+    def test_github_comment_literal_fallback_preserves_markdown_and_mentions(self):
+        body = (
+            "请@use确认 #555 和 @org/team。Thanks @include.\n\n"
+            "[see @use](https://example.com/@use#555) and `@include custom-scrollbar`.\n"
+            "``code with ` and hover #555`` and `code\nwith hover #555`.\n\n"
+            "~~~~scss\n@mixin custom-scrollbar { color: #555; }\n~~~\n@use 'tokens';\n~~~~~\n\n"
+            "> ```scss\n> @use 'tokens';\n> ```\n\n"
+            "    @use 'tokens';\n\n"
+            "<code>@use \"tokens\"</code> <!-- @use 'tokens' -->\n\n"
+            "```inline code```\n"
+            "Use @use 'tokens', with color: #555."
+        )
+        envelope = self.envelope("t", "a", [{"type": "comment", "body": body}])
+        settings = self.settings()
+        settings["action_scope"]["decision_owner"] = {"login": "use"}
+
+        normalized = result_contract.normalize(envelope, settings)
+
+        self.assertEqual(
+            normalized["planned_github_actions"][0]["body"],
+            body.replace("Use @use 'tokens', with color: #555.", "Use `@use` 'tokens', with color: `#555`.")
+            + "\n\n"
+            + result_contract.comment_marker("t", "a", 0),
+        )
+
     def test_mechanical_fields_are_rejected_without_reserving_a_slot(self):
         db, task, attempt, _, _ = self.prepare("comment")
         envelope = self.envelope(task, attempt)

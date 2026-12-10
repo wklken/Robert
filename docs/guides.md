@@ -85,6 +85,13 @@ with multiple recipients stay separate. Requests to summarize errors or assess
 whether they can be fixed or ignored receive an analysis comment; an explicit
 request to implement a fix can route to a pull request.
 
+In generated GitHub comments, Robert uses Markdown code formatting for source
+literals such as SCSS directives and CSS colors. Before saving Worker comments,
+it also quotes recognizable directives and color values in context. This keeps
+values such as `@include` and `hover: #555` from creating accidental GitHub
+mentions and references. Intentional mentions and Issue/PR links use ordinary
+GitHub syntax.
+
 Robert includes the Issue/PR body and relevant discussion in each attempt's
 prompt and context archive. Duplicate observations with the same event identity
 merge body completeness and update time without changing trigger authorization.

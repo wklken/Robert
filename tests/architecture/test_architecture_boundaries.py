@@ -256,6 +256,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             {
                 "robert_agent.context.memory_policy",
                 "robert_agent.delivery",
+                "robert_agent.delivery.github_comment",
                 "robert_agent.delivery.policies",
                 "robert_agent.foundation.contracts.delivery",
                 "robert_agent.foundation.contracts.work",
@@ -263,6 +264,7 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 "robert_agent.foundation.review_recipient",
             },
         )
+        self.assert_dependencies("robert_agent.delivery.github_comment", set())
         for dependency in self.graph["robert_agent.execution.stages"]:
             self.assertFalse(
                 dependency.startswith(
