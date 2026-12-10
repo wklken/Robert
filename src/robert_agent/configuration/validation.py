@@ -51,6 +51,14 @@ def _workers(config):
     return result
 
 
+def _normalize_commit_email(settings, path):
+    if "commit_email" in settings:
+        email = settings["commit_email"].strip()
+        if not re.fullmatch(r"[^@\s<>\x00]+@[^@\s<>\x00]+", email):
+            raise ValueError(f"{path}.commit_email must be a single email address")
+        settings["commit_email"] = email
+
+
 def _normalize(config, path, skip_external):
     schema = json.loads(resource("schemas/config.schema.json").read_text(encoding="utf-8"))
     config = apply_schema(config, schema, schema, "config")
@@ -62,7 +70,9 @@ def _normalize(config, path, skip_external):
         raise ValueError(f"database must be a filename, not a path: {database}")
     if data_dir.exists() and not data_dir.is_dir():
         raise ValueError(f"data_dir is not a directory: {data_dir}")
-    config["github"]["account"] = config["github"]["account"].strip()
+    github = config["github"]
+    github["account"] = github["account"].strip()
+    _normalize_commit_email(github, "github")
     workers = _workers(config)
     by_name = {w["name"]: w for w in workers}
     if config["default_worker"] not in by_name:
@@ -141,6 +151,14 @@ def _normalize(config, path, skip_external):
             ci[field] = [entry.strip() for entry in ci[field]]
             if len(ci[field]) != len(set(ci[field])):
                 raise ValueError(f"repos[{index}].pr_automation.ci.{field} entries must be unique")
+        account = raw.get("github_account", github["account"]).strip()
+        _normalize_commit_email(raw, f"repos[{index}]")
+        if (
+            "commit_email" not in raw
+            and account.casefold() == github["account"].casefold()
+            and "commit_email" in github
+        ):
+            raw["commit_email"] = github["commit_email"]
         result["repos"].append(
             {
                 **raw,
@@ -149,7 +167,8 @@ def _normalize(config, path, skip_external):
                 "worktree_root": str(Path(raw["worktrees"]).expanduser()),
                 "default_base_branch": raw["default_branch"],
                 "max_concurrency": limit,
-                "github_account": raw.get("github_account", config["github"]["account"]).strip(),
+                "github_account": account,
+                "sign_commits": raw.get("sign_commits", github["sign_commits"]),
             }
         )
     for label, routes in [

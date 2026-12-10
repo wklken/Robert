@@ -10,6 +10,10 @@ default_worker: coder
 
 github:
   account: robert-bot
+  # GitHub 账号已关联的邮箱。仓库使用另一个账号时，可在该仓库下配置 commit_email。
+  # commit_email: robert-bot@example.com
+  # 使用本机已配置且 GitHub 可验证的签名密钥。
+  sign_commits: false
   polling:
     # 常驻启动/扫描失败回退；同时用于同步路径的正常间隔。
     # 扫描成功后仍遵循服务端提示和扫描返回值。

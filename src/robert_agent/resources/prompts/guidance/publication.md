@@ -15,6 +15,7 @@ For comments supply type and body.
 ## push
 push_existing_pr has only type.
 Commit all task-owned changes locally before submitting a result that plans push_existing_pr, including documentation changes. Verify git status --short is clean; preserve unrelated work and keep temporary verification artifacts outside the worktree or ignored. Robert publishes commits; it does not stage or commit working-tree changes. Never run git push directly.
+Use the Git identity available in the assigned workspace for local commits. Keep author and committer overrides out of commit commands. Follow the workspace's Git signing configuration. Report missing identity or signing failures as configuration blockers.
 
 ## open
 For open_pr supply type, title/body and issue_resolution for issue-sourced PRs. When selecting target_url, choose its source issue.

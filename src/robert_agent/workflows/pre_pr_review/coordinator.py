@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import subprocess
 
+from robert_agent.adapters.processes import environment as worker_environment
 from robert_agent.adapters.git.review_revision import clean_head, git, remote_branch_sha
 from robert_agent.adapters.git.workspace import check_worktree_reuse
 from robert_agent.adapters.git.merge_preflight import check_merge_environment, MergePreflightError
@@ -221,6 +222,8 @@ class Coordinator(ReviewStages):
 
     def stage_environment(self, run):
         environment = super().stage_environment(run)
+        if run["stage"] in {"implement", "address_findings"}:
+            environment.update(worker_environment.inherited_git_commit_environment())
         if run["stage"] == "implement":
             environment["ROBERT_PRE_PR_CANDIDATE_DIR"] = run["output_dir"]
         if run["stage"] == "verify_final":

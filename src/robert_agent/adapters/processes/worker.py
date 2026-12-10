@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from robert_agent import worker_adapters
+from robert_agent.adapters.processes import environment as worker_environment
 from robert_agent.adapters.processes import model_usage
 from robert_agent.adapters.processes import identity as worker_identity
 from robert_agent.foundation.commands import emit
@@ -87,6 +88,7 @@ def _worker_environment(allowed_names=(), environ=None):
     names = (DEFAULT_WORKER_ENV | set(allowed_names)) - {
         "_ROBERT_EXECUTOR_ID",
         "_ROBERT_CONTROL_DEADLINE",
+        worker_environment.SIGN_COMMITS_ENV,
     }
     result = {name: source[name] for name in names if name in source}
     result.setdefault(
@@ -159,6 +161,7 @@ def dispatch_worker(
     if launch.agent == "command":
         environment[model_usage.SIDECAR_ENV] = str(model_usage.dispatch_sidecar(stdout_path).absolute())
     try:
+        worker_environment.configure_git_signing(environment)
         with ExitStack() as stack:
             prompt_file = stack.enter_context(prompt_path.open("r", encoding="utf-8"))
             stdout_file = stack.enter_context(stdout_path.open("a", encoding="utf-8"))

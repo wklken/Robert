@@ -1,5 +1,7 @@
 from contextlib import closing
+import shutil
 import sqlite3
+import subprocess
 import yaml
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,6 +15,71 @@ from tests.support.repository_cycle import (
 
 
 class CycleDispatchTests(RepositoryCycleFixture):
+    def test_code_worker_uses_configured_git_identity_over_command_overrides(self):
+        from robert_agent.runtime import cycle as run_once
+
+        config = yaml.safe_load(self.config_path.read_text())
+        config["github"]["commit_email"] = "robert-bot@example.invalid"
+        config["workers"]["default"].update(
+            adapter="command",
+            command=[
+                "git",
+                "-c",
+                "user.name=Codex",
+                "-c",
+                "user.email=codex@users.noreply.github.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Test worker commit",
+            ],
+        )
+        self.config_path.write_text(yaml.safe_dump(config))
+
+        result = run_once.run_once(self.config_path, fixture_path=self.fixture_path, dry_run=False, skip_external=True)
+
+        self.assertTrue(result["ok"], result)
+        with closing(sqlite3.connect(self.data_dir / "dd.sqlite3")) as conn:
+            worktree = conn.execute("SELECT worktree_path FROM attempts").fetchone()[0]
+        identity = subprocess.check_output(
+            ["git", "log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%s"], cwd=worktree, text=True
+        )
+        self.assertEqual(
+            identity.splitlines(), ["robert-bot <robert-bot@example.invalid>"] * 2 + ["Test worker commit"]
+        )
+
+    def test_code_worker_uses_configured_git_signer(self):
+        from robert_agent.runtime import cycle as run_once
+
+        if not shutil.which("ssh-keygen"):
+            self.skipTest("ssh-keygen is required to exercise Git SSH signing")
+        key = self.root / "worker-signing-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, capture_output=True)
+        signers = self.root / "allowed_signers"
+        signers.write_text(f"robert-bot@example.invalid {key.with_suffix('.pub').read_text()}")
+        for setting, value in (
+            ("gpg.format", "ssh"),
+            ("user.signingkey", str(key)),
+            ("gpg.ssh.allowedSignersFile", str(signers)),
+        ):
+            subprocess.run(["git", "config", "--local", setting, value], cwd=self.repo_root, check=True)
+        config = yaml.safe_load(self.config_path.read_text())
+        config["github"].update(commit_email="robert-bot@example.invalid", sign_commits=True)
+        config["workers"]["default"].update(
+            adapter="command", command=["git", "commit", "--allow-empty", "-m", "Signed worker commit"]
+        )
+        self.config_path.write_text(yaml.safe_dump(config))
+
+        result = run_once.run_once(self.config_path, fixture_path=self.fixture_path, dry_run=False, skip_external=True)
+
+        self.assertTrue(result["ok"], result)
+        with closing(sqlite3.connect(self.data_dir / "dd.sqlite3")) as conn:
+            worktree = conn.execute("SELECT worktree_path FROM attempts").fetchone()[0]
+        identity = subprocess.check_output(
+            ["git", "log", "-1", "--format=%G? %ae %ce %s"], cwd=worktree, text=True
+        ).strip()
+        self.assertEqual(identity, "G robert-bot@example.invalid robert-bot@example.invalid Signed worker commit")
+
     def test_blocked_worktree_is_not_dispatched(self):
         from unittest.mock import patch
         from robert_agent.runtime import cycle as run_once
