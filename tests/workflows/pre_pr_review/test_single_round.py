@@ -1,6 +1,7 @@
 """A durable single-round policy delivers once with auditable unresolved findings."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +32,24 @@ class SingleRoundReviewTests(PrePRReviewFixture):
             runs = store.runs(conn, driver.round_id)
         address = next(run for run in runs if run["stage"] == "address_findings")
         return entry, address
+
+    def test_commit_identity_reaches_writable_candidate_stages(self):
+        driver = self.single()
+        identity = {
+            "GIT_AUTHOR_NAME": "robert-bot",
+            "GIT_AUTHOR_EMAIL": "robert-bot@example.invalid",
+            "GIT_COMMITTER_NAME": "robert-bot",
+            "GIT_COMMITTER_EMAIL": "robert-bot@example.invalid",
+            "_ROBERT_SIGN_COMMITS": "1",
+        }
+        output_dir = self.root / "stage-output"
+        output_dir.mkdir()
+        with patch.dict(os.environ, identity):
+            for stage in ("implement", "address_findings", "validate_candidate"):
+                with self.subTest(stage=stage):
+                    environment = driver.stage_environment({"stage": stage, "output_dir": str(output_dir)})
+                    expected = {} if stage == "validate_candidate" else identity
+                    self.assertEqual({key: value for key, value in environment.items() if key in identity}, expected)
 
     def test_new_binding_selects_single_round_policy(self):
         driver = self.start(["claude"], legacy=False)

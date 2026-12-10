@@ -77,6 +77,21 @@ participant must equal the effective route worker. Trust checks and review
 PR-author eligibility are checked independently of worker selection.
 
 `repos[].github_account` overrides the listening account, not gh authentication.
+Set `github.commit_email` to an email associated with the bot's GitHub account
+and use its CLA-registered email where required. Workers creating or updating
+PRs use the effective account and email as both Git author and committer.
+`repos[].commit_email` overrides the email for one repository. A repository
+with a different `github_account` needs its own email. Without an applicable
+email, Git resolves identity from its existing configuration.
+
+Set `github.sign_commits: true` to enable Git's automatic commit signing
+for these workers. `repos[].sign_commits` overrides the global setting.
+Configure the worker host's Git signing format, signing key and key access,
+and register the corresponding public signing key with the bot's GitHub
+account for GitHub to mark commits as Verified. If the signer needs a
+nondefault GnuPG directory or an SSH agent, allowlist `GNUPGHOME` or
+`SSH_AUTH_SOCK` for the relevant worker.
+
 Repository max_concurrency cannot exceed scheduler.max_concurrency. Trusted
 actors must be nonempty; these remain repository-scoped authorization settings.
 

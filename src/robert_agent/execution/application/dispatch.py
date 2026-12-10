@@ -22,6 +22,7 @@ from robert_agent.supervision import store as supervision_store
 from contextlib import closing
 from pathlib import Path
 from robert_agent.adapters.git import workspace as git_workspace
+from robert_agent.adapters.processes import environment as worker_environment
 from robert_agent.adapters.processes import worker as dispatch
 from robert_agent.foundation import errors as run_errors
 from robert_agent.execution.application import cutover as result_cutover
@@ -688,6 +689,8 @@ def dispatch_queued_locked(
                     "environment_allowlist": environment_names,
                 },
             )
+        if not native_review and task_info["route_id"] in {"new-pr", "update-existing-pr"}:
+            worker_kwargs["trusted_environment"] = worker_environment.git_commit_environment(repo)
         if not dry_run:
             with closing(db_database.connect(db_path)) as conn, conn:
                 db_transactions.begin(conn, immediate=True)

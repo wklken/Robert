@@ -11,6 +11,26 @@ from tests.support.config_v2 import ConfigV2Fixture
 
 
 class ConfigV2Tests(ConfigV2Fixture):
+    def test_commit_email_follows_the_effective_github_account(self):
+        self.assertNotIn("commit_email", self.validate()["repos"][0])
+        self.assertFalse(self.validate()["repos"][0]["sign_commits"])
+        self.config["github"]["sign_commits"] = True
+        self.assertTrue(self.validate()["repos"][0]["sign_commits"])
+        self.config["repos"][0]["sign_commits"] = False
+        self.assertFalse(self.validate()["repos"][0]["sign_commits"])
+        self.config["github"]["commit_email"] = " bot@example.invalid "
+        self.assertEqual(self.validate()["repos"][0]["commit_email"], "bot@example.invalid")
+        self.config["repos"][0]["github_account"] = "other-bot"
+        self.assertNotIn("commit_email", self.validate()["repos"][0])
+        self.config["repos"][0]["commit_email"] = "other-bot@example.invalid"
+        self.assertEqual(self.validate()["repos"][0]["commit_email"], "other-bot@example.invalid")
+        for invalid in ("Codex <bot@example.invalid>", "bot@example.invalid\nextra@example.invalid", "x@l\x00ocal"):
+            with self.subTest(invalid=invalid):
+                self.config["repos"][0]["commit_email"] = invalid
+                result = self.validate()
+                self.assertFalse(result["ok"], result)
+                self.assertIn("commit_email", result["safe_error"])
+
     def test_scheduler_batch_defaults_overrides_and_invalid_values(self):
         defaults = self.validate()
         self.assertEqual(defaults["max_dispatches"], 2)

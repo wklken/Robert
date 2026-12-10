@@ -4,6 +4,45 @@ import os
 from pathlib import Path
 
 
+_GIT_IDENTITY_KEYS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+SIGN_COMMITS_ENV = "_ROBERT_SIGN_COMMITS"
+
+
+def git_commit_environment(repo):
+    """Supply the configured identity and signing policy to a repository worker."""
+    environment = {}
+    if repo and (email := repo.get("commit_email")):
+        name = repo["github_account"]
+        environment.update(zip(_GIT_IDENTITY_KEYS, (name, email, name, email)))
+    if repo and repo.get("sign_commits"):
+        environment[SIGN_COMMITS_ENV] = "1"
+    return environment
+
+
+def inherited_git_commit_environment():
+    """Forward the coordinator's identity and signing policy to a writable stage."""
+    identity = {key: value for key in _GIT_IDENTITY_KEYS if (value := os.environ.get(key))}
+    environment = identity if len(identity) == len(_GIT_IDENTITY_KEYS) else {}
+    if os.environ.get(SIGN_COMMITS_ENV) == "1":
+        environment[SIGN_COMMITS_ENV] = "1"
+    return environment
+
+
+def configure_git_signing(environment):
+    """Enable Git's automatic signing while preserving existing runtime config."""
+    if environment.get(SIGN_COMMITS_ENV) != "1":
+        return
+    try:
+        count = int(environment.get("GIT_CONFIG_COUNT") or "0")
+        if count < 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError("GIT_CONFIG_COUNT must be a non-negative integer") from None
+    environment[f"GIT_CONFIG_KEY_{count}"] = "commit.gpgsign"
+    environment[f"GIT_CONFIG_VALUE_{count}"] = "true"
+    environment["GIT_CONFIG_COUNT"] = str(count + 1)
+
+
 def stage_environment(manifest, output_dir, data_dir, *, workflow_name):
     output = Path(output_dir).resolve()
     scratch = output / ".tmp"
