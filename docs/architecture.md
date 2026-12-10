@@ -353,8 +353,9 @@ PR workstream。任务执行完成、动作发布成功、远端 PR 合并是三
 
 ## 结果提交、唤醒与内部推进
 
-校验、规范化与预审计通过后，spool 原子保存最终提交。数据库事务将 result、
-计划动作与 `worker_result_ready` 一起保存，提交后尽力发送 Unix datagram 通知。
+校验、规范化与预审计通过后，spool 原子保存最终提交。Worker 提交的 GitHub 普通评论在规范化时
+[格式化源码字面值](../src/robert_agent/delivery/github_comment.py)，发布与对账共用已保存的正文。
+数据库事务将 result、计划动作与 `worker_result_ready` 一起保存，提交后尽力发送 Unix datagram 通知。
 通知丢失仍能依靠持久状态检查推进。
 
 ```mermaid

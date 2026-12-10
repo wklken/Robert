@@ -6,6 +6,9 @@ These rules apply to this directory and its descendants. Follow the
 - Keep submission shape and pure policy in `contract.py` and `policies.py`.
   Stable modules provide locks, results, intents and query capabilities.
   Validation, audit, publication and reconciliation belong under `application/`.
+- Keep GitHub comment literal formatting in `github_comment.py`. Normalize
+  worker-authored text before it enters the spool so publication and
+  reconciliation use the same stored body.
 - Treat submissions as proposals. Resolve trusted action scope from durable task
   and attempt bindings, validate and audit the actions, then recheck current
   scope and ownership before effects. Worker CLI code delegates to
