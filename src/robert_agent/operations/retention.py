@@ -126,6 +126,15 @@ def prune_database(
         "referenced_step_outputs": 0,
         "pruned_shared_summaries": 0,
     }
+    # A single slow statement can otherwise monopolize the writer for the
+    # entire first batch. Interrupt it and roll back only that batch.
+    expired = False
+
+    def check_budget():
+        nonlocal expired
+        expired = time.monotonic() - started >= max_seconds
+        return int(expired)
+
     path = Path(db_path).expanduser().resolve()
     try:
         with closing(
@@ -134,6 +143,8 @@ def prune_database(
             db_sqlite.configure(conn, foreign_keys=True)
             if not apply:
                 db_sqlite.configure(conn, query_only=True)
+            if max_seconds is not None:
+                conn.set_progress_handler(check_budget, 1000)
             for _ in range(max_batches if apply else 1):
                 if result["batches"] and max_seconds is not None and time.monotonic() - started >= max_seconds:
                     break
@@ -150,12 +161,9 @@ def prune_database(
                 if not any(counts.values()) and not (summaries or steps or unused):
                     break
     except db_errors.Error as exc:
-        # Python 3.10 does not expose sqlite_errorcode. Only lock contention is
-        # retryable; malformed schemas and other I/O failures remain visible.
-        busy = isinstance(exc, db_errors.OperationalError) and str(exc) in {
-            "database is locked",
-            "database table is locked",
-            "database schema is locked",
-        }
+        if expired and getattr(exc, "sqlite_errorname", None) == "SQLITE_INTERRUPT":
+            result.update(ok=False, status="budget_exhausted", more_work=True)
+            return result
+        busy = isinstance(exc, db_errors.OperationalError) and db_errors.database_busy(exc)
         result.update(ok=False, status="busy" if busy else "failed", safe_error=str(exc))
     return result

@@ -19,3 +19,16 @@ def translate_driver_errors():
         raise error.orig from None
     except ResourceClosedError:
         raise ProgrammingError("Cannot operate on a closed database.") from None
+
+
+def database_busy(error):
+    """Recognize SQLite lock contention, including extended result codes."""
+    name = getattr(error, "sqlite_errorname", None)
+    if name:
+        return name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
+    message = str(error)
+    return message in {
+        "database is locked",
+        "database table is locked",
+        "database schema is locked",
+    } or message.startswith(("database table is locked:", "database schema is locked:"))

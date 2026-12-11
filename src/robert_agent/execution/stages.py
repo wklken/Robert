@@ -89,18 +89,6 @@ class ModelRateLimited(RuntimeError):
     pass
 
 
-def _database_busy(error):
-    name = getattr(error, "sqlite_errorname", None)
-    if name:
-        return name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
-    message = str(error)
-    return message in {
-        "database is locked",
-        "database table is locked",
-        "database schema is locked",
-    } or message.startswith(("database table is locked:", "database schema is locked:"))
-
-
 def _raise_rate_limit(launched):
     logs = {}
     for kind in ("stdout", "stderr"):
@@ -337,7 +325,7 @@ class StageCoordinator:
                         raise StageStopped("review attempt is no longer current")
                     db_write_attempts.set_heartbeat_at_by_attempt_id(conn, store.now(), self.attempt_id)
             except db_errors.OperationalError as exc:
-                if not _database_busy(exc):
+                if not db_errors.database_busy(exc):
                     raise
                 self._next_heartbeat_at = now + 1
             else:
@@ -355,7 +343,7 @@ class StageCoordinator:
                         raise StageStopped("review attempt is no longer current")
                     return write(conn)
             except db_errors.OperationalError as exc:
-                if delay is None or not _database_busy(exc):
+                if delay is None or not db_errors.database_busy(exc):
                     raise
                 if self.stopping.wait(delay):
                     raise StageStopped("review coordinator is stopping") from exc
@@ -885,7 +873,7 @@ class StageCoordinator:
                                 raise StageStopped("review attempt is no longer current")
                             store.update_run(conn, run["run_id"], dispatch_json=payload)
                     except db_errors.OperationalError as exc:
-                        if not _database_busy(exc):
+                        if not db_errors.database_busy(exc):
                             raise
                     else:
                         saved_dispatch = payload

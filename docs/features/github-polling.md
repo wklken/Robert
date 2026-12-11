@@ -24,7 +24,9 @@ The scanner commits newly discovered events and wakes the local drain before
 refreshing tracked PR health. When a repository reaches its deadline, the scanner
 saves completed observations and continues with other repositories and TAPD.
 If time remains, it makes one more pass over the repositories that timed out.
-A failure of the whole scanner still uses the control lane's retry budget.
+SQLite lock contention that interrupts a scan is recorded as `database_busy`.
+The daemon defers the next scan for at least 30 seconds without consuming the
+control lane's crash budget. Other whole-scanner failures still use that budget.
 
 `robert daemon run --once` and standalone `run once` retain the synchronous diagnostic path. The three lanes apply to the resident service.
 
@@ -73,7 +75,10 @@ object key order may change; decoded values remain the same.
 
 Configured run and failure retention periods still govern whole-history removal.
 `robert maintenance prune` previews the affected row counts; `--apply` performs
-bounded transactions. Maintenance does not automatically vacuum the database.
+bounded transactions. The daemon checks its maintenance time budget during SQL execution.
+When the budget expires, it rolls back the unfinished batch, retains previously
+committed batches and defers further pruning to the next maintenance interval.
+Maintenance does not automatically vacuum the database.
 The result also reports `deduplicated_summaries`, `referenced_step_outputs` and
 `pruned_shared_summaries`, separately from deleted row counts.
 

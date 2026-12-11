@@ -186,6 +186,38 @@ class RetentionTests(RetentionFixture):
         with self.connect() as conn:
             self.assertIsNotNone(conn.execute("SELECT 1 FROM agent_runs WHERE run_id='disabled'").fetchone())
 
+    def test_deadline_interrupts_first_batch_and_releases_writer_without_partial_deletes(self):
+        from robert_agent.operations import retention
+
+        self.add_run("old")
+        self.add_run("latest", when=NOW)
+        with self.connect() as conn:
+            conn.execute(
+                "CREATE TRIGGER slow_delete AFTER DELETE ON run_steps BEGIN "
+                "SELECT sum(n) FROM (WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL "
+                "SELECT n+1 FROM seq WHERE n<20000) SELECT n FROM seq); END"
+            )
+        clock = mock.Mock(return_value=0.0)
+        prune_rows = retention.diagnostic_store.prune_rows
+
+        def expire_during_delete(*args, **kwargs):
+            clock.return_value = 2.0
+            return prune_rows(*args, **kwargs)
+
+        with (
+            mock.patch.object(retention, "time", monotonic=clock),
+            mock.patch.object(retention.diagnostic_store, "prune_rows", side_effect=expire_during_delete),
+        ):
+            result = retention.prune_database(self.db, now=NOW, apply=True, max_seconds=1)
+        self.assertEqual(result["status"], "budget_exhausted")
+        self.assertEqual(result["batches"], 0)
+        self.assertEqual(sum(result["counts"].values()), 0)
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self.assertEqual(conn.execute("SELECT count(*) FROM run_steps").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT count(*) FROM agent_runs").fetchone()[0], 2)
+        self.assertEqual(retention.prune_database(self.db, now=NOW, apply=True)["counts"]["agent_runs"], 1)
+
     def test_busy_database_rolls_back_and_is_retryable(self):
         from robert_agent.operations import retention
 
