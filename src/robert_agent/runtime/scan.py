@@ -2,6 +2,7 @@
 
 import argparse
 from robert_agent.foundation.commands import emit
+from robert_agent.persistence import errors as db_errors
 
 from robert_agent.application import publication_cycle as delivery_lane
 from robert_agent.configuration.validation import validate_config
@@ -32,12 +33,15 @@ def main(argv=None):
             if config["ok"]
             else config
         )
+    elif args.publish:
+        result = delivery_lane.publish(args.config, dry_run=args.dry_run)
     else:
-        result = (
-            delivery_lane.publish(args.config, dry_run=args.dry_run)
-            if args.publish
-            else synchronization.scan(args.config, refresh_context=args.refresh_context)
-        )
+        try:
+            result = synchronization.scan(args.config, refresh_context=args.refresh_context)
+        except db_errors.OperationalError as exc:
+            if not db_errors.database_busy(exc):
+                raise
+            result = {"ok": False, "status": "database_busy", "retry_after_seconds": 30, "poll_interval_seconds": 30}
     return emit(result, 0 if result.get("ok") else 3)
 
 

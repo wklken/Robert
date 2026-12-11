@@ -603,7 +603,7 @@ def _maybe_prune(context, *, now):
     )
     delay = (
         context.daemon_config["local_poll_seconds"]
-        if result["status"] == "busy" or result.get("more_work")
+        if result["status"] == "busy" or (result.get("more_work") and result["status"] != "budget_exhausted")
         else config["interval_seconds"]
     )
     context.next_maintenance_at = current + delay
@@ -784,7 +784,8 @@ def _record_control_outcome(context, lane, result, *, now=None):
         and all(item.get("reason") == "core_rate_limit_floor" for item in result["failures"])
     )
     domain_failure = result.get("failure_scope") in {"repository", "task"}
-    if quota_wait or domain_failure:
+    scan_busy = lane == "scan" and result.get("status") == "database_busy"
+    if quota_wait or domain_failure or scan_busy:
         # Defer the affected domain without turning healthy controller execution
         # into a permanent lane stop. Real crashes/deadlines still consume budget.
         context.control_failures[lane] = 0

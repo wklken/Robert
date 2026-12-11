@@ -336,7 +336,7 @@ class Publication:
             raise StageStopped("review publication fork changed")
         observed = self._observe_branch(scope, remote)
         if observed != head:
-            if observed != previous:
+            if observed != previous or self.current.get(effect):
                 raise StageStopped("review publication remote head changed")
             reference = f"refs/heads/{scope['branch_name']}"
             if previous:
@@ -659,7 +659,12 @@ class Publication:
     def _description(self, scope, number, head, body, base_proof):
         if self.current.get("description"):
             return
-        pr = self._pull(scope, number, expected_heads=(head,), require_marker=False)
+        # The PR API can lag behind the branch just confirmed by ls-remote.
+        # Only the registered draft SHA can defer completion. Never edit it.
+        initial = self.current["pr"]["initial_head"]
+        pr = self._pull(scope, number, expected_heads=(head, initial), require_marker=False)
+        if pr["head"]["sha"] != head:
+            raise TransientPublicationError("pull request still reports the initial head after final push")
         old = pr["body"]
         final_body = body + "\n\n" + self.current["marker"]
         # Respect edits by maintainers, including their changes to ordinary

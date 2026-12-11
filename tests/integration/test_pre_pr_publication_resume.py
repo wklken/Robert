@@ -250,6 +250,73 @@ class EarlyReviewPublicationResumeTests(PrePRPublicationFixture):
         self.assertEqual(remote.events.count("completion"), 1)
         self.assertEqual(remote.events.count("open"), 1)
 
+    def test_final_push_retries_only_the_known_stale_draft_head(self):
+        driver, remote = self.setup_publication()
+        self.with_finding = True
+        initial = []
+
+        def stale_once(args, **kwargs):
+            response = remote(args, **kwargs)
+            if remote.events == ["push"]:
+                initial[:] = [remote.head]
+            if (
+                args[:3] == ["gh", "api", f"repos/{remote.repo}/pulls/72"]
+                and remote.events.count("push") == 2
+                and initial
+            ):
+                pr = json.loads(response.stdout)
+                pr["head"]["sha"] = initial.pop()
+                response.stdout = json.dumps(pr)
+            return response
+
+        driver.publication_runner = stale_once
+        with patch.object(driver.stopping, "wait", return_value=False) as waiting:
+            self.assertTrue(driver.run()["ok"])
+        self.assertEqual(waiting.call_args_list.count(call(5)), 1)
+        self.assertEqual(
+            remote.events, ["push", "open", "review", "report", "repair", "push", "description", "completion"]
+        )
+
+    def test_confirmed_push_is_not_repeated_if_branch_reverts_to_draft(self):
+        driver, remote = self.setup_publication()
+        self.with_finding = True
+        initial = None
+
+        def revert_branch(args, **kwargs):
+            nonlocal initial
+            response = remote(args, **kwargs)
+            if remote.events == ["push"]:
+                initial = remote.head
+            if args[:3] == ["gh", "api", f"repos/{remote.repo}/pulls/72"] and remote.events.count("push") == 2:
+                remote.head = remote.pr["head"]["sha"] = initial
+                response.stdout = json.dumps(remote.pr)
+            return response
+
+        driver.publication_runner = revert_branch
+        with patch.object(driver.stopping, "wait", return_value=False):
+            with self.assertRaisesRegex(StageStopped, "remote head changed"):
+                driver.run()
+        self.assertEqual(remote.events.count("push"), 2)
+        self.assertEqual(remote.events[-1], "push")
+
+    def test_unrelated_head_after_final_push_stops_without_editing_the_pr(self):
+        driver, remote = self.setup_publication()
+        self.with_finding = True
+
+        def unrelated_head(args, **kwargs):
+            response = remote(args, **kwargs)
+            if args[:3] == ["gh", "api", f"repos/{remote.repo}/pulls/72"] and remote.events.count("push") == 2:
+                pr = json.loads(response.stdout)
+                pr["head"]["sha"] = "b" * 40
+                response.stdout = json.dumps(pr)
+            return response
+
+        driver.publication_runner = unrelated_head
+        with self.assertRaisesRegex(StageStopped, "identity or head changed"):
+            driver.run()
+        self.assertEqual(remote.events[-1], "push")
+        self.assertEqual(remote.events.count("push"), 2)
+
     def test_transient_pr_creation_response_reconciles_automatically(self):
         driver, remote = self.setup_publication()
         completed = remote.completed

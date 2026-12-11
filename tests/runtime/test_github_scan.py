@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from robert_agent.persistence import errors as db_errors
 from robert_agent.persistence.schema import database as storage
 from robert_agent.adapters.processes import worker
 from robert_agent.execution.application import dispatch as dispatch_queue
@@ -24,6 +25,38 @@ from robert_agent.application import repository_cycle
 
 
 class ScanEntrypointTests(unittest.TestCase):
+    def test_busy_scan_is_deferred_without_latching_the_lane(self):
+        from robert_agent.runtime import daemon, scan
+
+        context = daemon.DaemonContext(
+            "fixture", None, Path("unused"), "repo", 1, {"local_poll_seconds": 5}, "owner", "lease"
+        )
+        with (
+            mock.patch.object(synchronization, "scan", side_effect=db_errors.OperationalError("database is locked")),
+            mock.patch.object(scan, "emit", return_value=3) as emit,
+        ):
+            self.assertEqual(scan.main(["--config", "fixture.json"]), 3)
+        result, code = emit.call_args.args
+        self.assertEqual(code, 3)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "database_busy")
+        self.assertEqual(result["poll_interval_seconds"], 30)
+        start = time.monotonic()
+        for _ in range(4):
+            daemon._record_control_outcome(context, "scan", result)
+        self.assertGreaterEqual(context.control_retry_at["scan"], start + 30)
+        self.assertNotIn("scan", context.control_attention)
+        self.assertEqual(context.control_failures.get("scan", 0), 0)
+
+    def test_other_scan_database_errors_still_fail(self):
+        from robert_agent.runtime import scan
+
+        with (
+            mock.patch.object(synchronization, "scan", side_effect=db_errors.OperationalError("disk I/O error")),
+            self.assertRaisesRegex(db_errors.OperationalError, "disk I/O error"),
+        ):
+            scan.main(["--config", "fixture.json"])
+
     def test_scan_and_publish_flags_dispatch_to_their_use_cases(self):
         from robert_agent.runtime import scan
 
